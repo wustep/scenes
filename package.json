@@ -1,0 +1,23 @@
+{
+  "name": "opus-demos",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Three photorealistic, interactive 3D studies made entirely of code.",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173 --strictPort",
+    "capture": "node scripts/capture.mjs"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.188.0",
+    "playwright-core": "1.66",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}
