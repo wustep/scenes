@@ -6,7 +6,7 @@ import { chromium } from 'playwright-core';
 
 const arg = (k, d) => process.argv.find((a) => a.startsWith(`--${k}=`))?.slice(k.length + 3) ?? d;
 const base = arg('url', 'http://localhost:4173/');
-const out = arg('out', '/tmp/opus-demos-shots');
+const out = arg('out', '/tmp/scenes-shots');
 const wait = Number(arg('wait', 3500));
 const dpr = Number(arg('dpr', 2));
 const only = arg('only', '')?.split(',').filter(Boolean);
