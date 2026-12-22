@@ -39,7 +39,8 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
   look.shadowTint.setRGB(1.02, 0.99, 0.965);
   look.highTint.setRGB(1.0, 0.995, 0.985);
 
-  const state = { azimuth: -1.12, windX: 0, windZ: -2.5, cling: 0.6, weight: 1, sheen: 1, weave: 0 };
+  // The air of a closed room: enough to stir the silk now and then, not to blow it about
+  const state = { azimuth: -1.12, windX: 0, windZ: -1.5, cling: 0.6, weight: 1, sheen: 1, weave: 0 };
 
   const muse = carve(renderer, bag);
   const drape = createDrape(bag, muse, PLINTH);
@@ -201,7 +202,7 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
   let unveil = false;
   let stone = twist;
 
-  const air = (): Weather => ({ x: state.windX, y: 0.25 * Math.hypot(state.windX, state.windZ), z: state.windZ, gust: 0.55, cling: state.cling, gravity: 49 * Math.sqrt(state.weight) });
+  const air = (): Weather => ({ x: state.windX, y: 0.25 * Math.hypot(state.windX, state.windZ), z: state.windZ, gust: 0.25, cling: state.cling, gravity: 49 * Math.sqrt(state.weight) });
   const fabric = () => ({ ...now, air: now.air / state.weight });
   const loom = bag.add(new Loom(muse.field, { top: PLINTH.y, hx: PLINTH.x, hz: PLINTH.z }, twist, twist || calm, fabric(), air()));
   drape.upload(loom.net);
