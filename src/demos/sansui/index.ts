@@ -633,6 +633,8 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
         if (hand === 'stone') moved.forEach((i) => bed.ring(i));
         moved.clear();
         hand = null;
+        // A finger that lifts is gone. Nothing will say it has left the gravel.
+        if (!matchMedia('(hover: hover)').matches) over = false;
         return true;
       }
       if (met && hand) goal.set(hit.x, 0, hit.z);
