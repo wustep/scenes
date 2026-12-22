@@ -930,7 +930,7 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
     camera,
     look,
     modes: [
-      { label: 'Setup', options: ['Split', 'Rejoin', 'Sieve', 'Comb'], get: () => state.setup, set: (i) => arrange(i) },
+      { label: 'Setup', options: ['Split', 'Rejoin', 'Sieve', 'Comb'], get: () => state.setup, set: (i) => (arrange(i), (dirty = true)) },
       {
         label: 'Lamp',
         options: ['Sun', 'Laser', 'Mercury'],
