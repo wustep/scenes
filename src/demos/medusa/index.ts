@@ -1,9 +1,11 @@
 import * as THREE from 'three';
-import { NOISE } from '../core/glsl';
-import { Bag, Spring, clamp, lerp, rng, smooth, type Uniforms } from '../core/gpu';
-import { Orbit } from '../core/orbit';
-import { defaultLook } from '../core/post';
-import type { Demo, DemoContext, PointerInfo } from '../core/types';
+import { NOISE } from '../../core/glsl';
+import { Bag, Spring, clamp, lerp, rng, smooth, type Uniforms } from '../../core/gpu';
+import { Orbit } from '../../core/orbit';
+import { defaultLook } from '../../core/post';
+import type { Demo, DemoContext, PointerInfo } from '../../core/types';
+import { FISH, Shoal } from './fish';
+import { Sparks } from './sparks';
 
 /*
  * Jellyfish in open water.
@@ -14,6 +16,8 @@ import type { Demo, DemoContext, PointerInfo } from '../core/types';
  * all travel down them. Sunlight is refracted through a moving surface, and the
  * same caustics light the shafts and the animals. In the dark, whatever is
  * disturbed makes its own light.
+ *
+ * Small fish shelter behind it, and leave when you arrive.
  */
 
 const NODES = 32;
@@ -53,8 +57,8 @@ const KINDS: Kind[] = [
     skin: [1.0, 0.5, 0.13],
     mark: [0.5, 0.1, 0.025],
     pattern: [0.75, 0.5, 0.15, 0.16],
-    organ: [1.0, 0.62, 0.26],
-    organs: [0.85, 1.15, 1, 0.8],
+    organ: [1.0, 0.63, 0.29],
+    organs: [0.85, 1.15, 1, 0.34],
     arm: [1.0, 0.8, 0.56],
     arms: [4.1, 0.27, 1, 1],
     thread: [0.62, 0.13, 0.05],
@@ -215,8 +219,10 @@ void main(){ float u=position.x,v=position.y,k=position.z; vec3 p=at(u,v,k); vec
 const ORGAN_FRAG = /* glsl */ `
 ${WATER}${FLESH}
 uniform vec3 uOrganCol; uniform vec4 uOrgan; in vec3 vP,vN; in vec2 vS; out vec4 o;
-void main(){ vec3 V=normalize(cameraPosition-vP),n=normalize(vN); if(dot(n,V)<0.) n=-n; float mu=clamp(dot(n,V),.05,1.); float d=(.42+.45*pow(1.-mu,1.6))*uOrgan.w;
-  float f=vnoise(vec2(vS.x*90.,vS.y*3.)); vec3 c=uOrganCol*lit(vP,n,V,.7,2.5)*(.72+.45*f)*d*.92; c+=uGlow*uDark*d*(.015+.16*f*f*f)*(.5+1.1*uPulse); o=fog(c,d,vP); }`;
+void main(){ vec3 V=normalize(cameraPosition-vP),n=normalize(vN); if(dot(n,V)<0.) n=-n; float mu=clamp(dot(n,V),.05,1.);
+  // Soft all through, so there is less of it to see toward its edges and its ends
+  float d=(1.-exp(-2.4*mu*mu-.16))*.80*uOrgan.w*smoothstep(0.,.07,vS.x)*smoothstep(1.,.93,vS.x);
+  float f=vnoise(vec2(vS.x*90.,vS.y*3.)); vec3 c=mix(uOrganCol,vec3(1.),.10)*lit(vP,n,V,1.,2.5)*(.70+.60*f)*d; c+=uGlow*uDark*d*(.015+.16*f*f*f)*(.5+1.1*uPulse); o=fog(c,d,vP); }`;
 
 const ARM_VERT = /* glsl */ `
 ${WATER}${SPLINE}
@@ -298,7 +304,7 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
     pitchRange: [-0.7, 0.55],
     radiusRange: [3.6, 12],
   });
-  const look = defaultLook({ exposure: 1, aperture: 0.05, maxBlur: 0.014, bloom: 0.12, ao: 0, vignette: 0.75, grain: 0.024, contrast: 1.2, saturation: 1.16 });
+  const look = defaultLook({ exposure: 1, aperture: 0.045, maxBlur: 0.014, bloom: 0.12, ao: 0, vignette: 0.75, grain: 0.024, contrast: 1.2, saturation: 1.16 });
   look.shadowTint.setRGB(0.96, 0.99, 1.05);
   look.highTint.setRGB(1.02, 1, 0.97);
 
@@ -547,6 +553,11 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
     m.renderOrder = front ? 50 : 5;
     overlay.add(m);
   }
+
+  const fish = new Shoal(bag, mat, WATER, uFocus);
+  const sparks = new Sparks(bag, mat, WATER, uFocus, BOX, [0.5, 0.5, 0.62]);
+  sparks.points.visible = twist;
+  overlay.add(...fish.meshes, sparks.points);
 
   bag.tree(scene);
   bag.tree(overlay);
@@ -824,6 +835,22 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
     speckAttr.needsUpdate = true;
   }
 
+  /** Everything that swims leaves a trail in the dark. */
+  function glimmer(dt: number) {
+    sparks.step(dt, stream, U.uDark.value as number);
+    if (!sparks.points.visible) return;
+    fish.wake(sparks);
+    for (const j of shoal) {
+      if (!j.group.visible) continue;
+      const c = squeeze(j.phase);
+      const out = c - squeeze(j.phase - 0.03);
+      if (out < 0.02) continue;
+      // Each stroke throws water back out of the bell
+      v1.copy(j.axis).multiplyScalar(-(0.1 + 0.7 * c) * j.scale).add(j.pos);
+      sparks.stir(v1.x, v1.y, v1.z, 0.85 * j.scale, clamp(out * 3.4) * 0.6);
+    }
+  }
+
   // ---- Light --------------------------------------------------------------
 
   const col = new THREE.Color();
@@ -884,6 +911,8 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
     swim(dt, t);
     chains(Math.max(dt, 1 / 240), t);
     plankton(dt, t);
+    fish.step(Math.min(dt, 1 / 30), t, hero.pos, hero.axis);
+    glimmer(dt);
     nodeTex.needsUpdate = true;
     const w = U.uWave.value as THREE.Vector4;
     if (w.w >= 0) w.w = w.w > 4 ? -1 : w.w + dt;
@@ -926,6 +955,7 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
     hit.addScaledVector(p.ray.direction, -0.6).applyMatrix4(inverse.copy(hero.m).invert());
     (U.uWave.value as THREE.Vector4).set(clamp(Math.hypot(hit.x, hit.z)), Math.atan2(hit.z, hit.x), 0, 0);
     startle = 1;
+    fish.alert(hero.pos, 2.6);
     return true;
   }
 
@@ -934,7 +964,7 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
     const on = p.ray.intersectPlane(plane, hit);
     if (p.type === 'down') {
       holding = touchBell(p) || (on !== null && hit.distanceTo(hero.pos) < 1.7);
-      p.ray.intersectPlane(plane, last);
+      if (p.ray.intersectPlane(plane, last)) sparks.stir(last.x, last.y, last.z, 0.95, 1);
       had = true;
       return holding;
     }
@@ -945,6 +975,7 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
     v1.copy(hero.axis).multiplyScalar(kind.bell[1] * 0.35).add(hero.pos);
     if (p.ray.distanceToPoint(v1) < kind.bell[0] * 0.92) canvas.dataset.cursor = 'touch';
     else delete canvas.dataset.cursor;
+    fish.threat(p.ray, on && had ? hit.distanceTo(last) / Math.max(p.dt, 0.008) : 0);
     if (!on) return holding;
     if (had) {
       v3.copy(hit).sub(last);
@@ -953,6 +984,7 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
         const q = pushes[pushAt];
         const speed = clamp(d / Math.max(p.dt, 0.008), 0, holding ? 5 : 3);
         pushAt = (pushAt + 1) % pushes.length;
+        for (let s = 0; s < d; s += 0.2) sparks.stir(last.x + (v3.x * s) / d, last.y + (v3.y * s) / d, last.z + (v3.z * s) / d, holding ? 0.72 : 0.5, 0.45 + 0.2 * speed);
         v3.multiplyScalar(speed / d);
         Object.assign(q, { x: hit.x, y: hit.y, z: hit.z + (rand() - 0.5) * 0.3, vx: v3.x, vy: v3.y, vz: v3.z, r2: holding ? 0.42 : 0.24, life: holding ? 0.85 : 0.5 });
         last.copy(hit);
@@ -976,6 +1008,7 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
     clockT = i / 60 - 7;
     swim(1 / 60, clockT);
     chains(1 / 60, clockT);
+    fish.step(1 / 60, clockT, hero.pos, hero.axis);
   }
   if (twist) (U.uWave.value as THREE.Vector4).set(0.2, 0.6, 0, 0);
   orbit.snap();
@@ -1006,14 +1039,16 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
       { kind: 'pad', label: 'Current', x: { min: -1, max: 1, ...bind('currentX') }, y: { min: -1, max: 1, ...bind('currentY') } },
       { kind: 'wheel', label: 'Depth', ends: ['Surface', 'Abyss'], min: 0, max: 1, ...bind('depth'), read: (v) => `${metres(v)} m` },
       { kind: 'knob', label: 'Pulse', min: 0.2, max: 2.6, ...bind('pulse'), read: (v) => `${(v * kind.rate * 60).toFixed(0)} bpm` },
-      { kind: 'knob', label: 'Shoal', min: 1, max: SHOAL, ...bind('swarm'), read: (v) => `${Math.round(v)}` },
+      { kind: 'knob', label: 'Bloom', min: 1, max: SHOAL, ...bind('swarm'), read: (v) => `${Math.round(v)}` },
     ],
     twist: { get: () => dim, set: (on) => (dim = on) },
     params: [
       { key: 'kind', get: () => ['chrysaora', 'aurelia', 'pelagia'][state.kind] },
       { key: 'depthM', get: () => metres(state.depth), digits: 0 },
       { key: 'pulseRate', get: () => state.pulse, set: (v) => (state.pulse = v), min: 0.2, max: 2.6 },
-      { key: 'shoal', get: () => Math.round(state.swarm), set: (v) => (state.swarm = v), min: 1, max: SHOAL, digits: 0 },
+      { key: 'bloom', get: () => Math.round(state.swarm), set: (v) => (state.swarm = v), min: 1, max: SHOAL, digits: 0 },
+      { key: 'fish', get: () => fish.count, set: (v) => (fish.count = Math.round(v)), min: 0, max: FISH, digits: 0 },
+      { key: 'alarm', get: () => fish.alarm },
       { key: 'snow', get: () => state.snow, set: (v) => (state.snow = v), min: 0, max: 1.4 },
       { key: 'exposure', get: () => state.exposure, set: (v) => (state.exposure = v), min: 0.4, max: 2.2 },
       { key: 'squeeze', get: () => squeeze(hero.phase) },

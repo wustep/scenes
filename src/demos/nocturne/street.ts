@@ -13,6 +13,8 @@ export const MEN = 6;
 export const FISH = 1.3963; // half angle of the wide view, in radians
 
 const f1 = (v: number) => v.toFixed(3);
+/** What a metre of flood water takes out of red, green and blue. */
+const MURK = 'vec3(.066,.025,.021)';
 
 export const VIEW = /* glsl */ `
 precision highp float; precision highp sampler2D;
@@ -47,7 +49,7 @@ void main(){
   float l=clamp(log2(rho*uLod/(a1.w*scale)),0.,7.),m=floor(l),fr=l-m; if(a2.x<m) return; float w=exp2(m)*(a2.x<m+.5?1.-fr:1.+fr); if(g==${Group.Halo}||a1.w>50.) w=1.;
   float soft=g==${Group.Halo}?1.:murk*2.; float sy=sqrt(rho*rho+uStretch*uStretch);
   vCol=a1.rgb*gain*w*scale*scale/(3.14159*rho*sy);
-  if(under>.5&&uMirror<.5) vCol*=exp(-len*vec3(.088,.040,.034)*step(.02,uH));
+  if(under>.5&&uMirror<.5) vCol*=exp(-len*${MURK}*step(.02,uH));
   float e=1.04+uPxl/rho*1.5; if(soft>.5) e=2.; vec2 h=vec2(rho,sy)*e*2.; vec2 at=n+position.xy*h*vec2(1./uAspect,1.);
   if(any(greaterThan(abs(n)-h*vec2(1./uAspect,1.),vec2(1.)))) return;
   vQ=position.xy*e; vN=n; vI=vec4(uPxl/rho,soft,uMirror>.5?-1.:under,rho/uPxl); gl_Position=vec4(at,0.,1.); }`;
@@ -215,7 +217,7 @@ vec3 above(vec3 o_,vec3 d,float emit){
 
 // Below the waterline: the same street, seen through what now fills it
 vec3 below(vec3 o_,vec3 d){
-  d=refract(d,-uFw,1./1.33); Hit h=Hit(1e4,0,0,0.,vec3(0.),vec2(0.)); float t=((d.y<0.?0.:uH)-o_.y+(d.y<0.?.0:0.))/(abs(d.y)<1e-4?1e-4:d.y); if(t>0.) h=Hit(t,d.y<0.?1:6,0,0.,o_+d*t,vec2(0.)); walls(o_,d,h); vec3 p=o_+d*min(h.t,150.); vec3 c,ext=vec3(.088,.040,.034); float ca=caustic(p.xz*.42+p.y*.2,uTime*.55);
+  d=refract(d,-uFw,1./1.33); Hit h=Hit(1e4,0,0,0.,vec3(0.),vec2(0.)); float t=((d.y<0.?0.:uH)-o_.y+(d.y<0.?.0:0.))/(abs(d.y)<1e-4?1e-4:d.y); if(t>0.) h=Hit(t,d.y<0.?1:6,0,0.,o_+d*t,vec2(0.)); walls(o_,d,h); vec3 p=o_+d*min(h.t,150.); vec3 c,ext=${MURK}; float ca=caustic(p.xz*.42+p.y*.2,uTime*.55);
   if(h.kind==1){ float ax=abs(p.x); vec3 alb=mix(vec3(.10,.10,.095),vec3(.17,.16,.145),smoothstep(KERB,KERB+.05,ax)); alb=mix(alb,vec3(.5),smoothstep(14.7,12.6,p.z)*smoothstep(11.4,11.8,p.z)*band(fract(p.x/1.05)-.5,.24,.10)*step(ax,KERB-.35)*.7); alb*=.7+.6*fbm3(p.xz*1.7); c=alb*(roadLight(p.x,p.z)+.02)*(.45+1.5*ca); }
   else if(h.kind==2||h.kind==3){
     gMurk=.009; c=wall(h,d,1.)*(.55+1.1*ca); gMurk=0.;
@@ -227,8 +229,13 @@ vec3 below(vec3 o_,vec3 d){
     float miss=1.,at=s; for(int n=0;n<30;n++){ float w=car(o_+d*s-vec3(k.x,0.,k.y)); float g=max(w-.006,0.)/(max(s,1.)*.011); if(g<miss){ miss=g; at=s; } if(g<=0.) break; s+=w; if(s>e) break; } float show=1.-smoothstep(0.,1.,miss); s=at; if(show<.01||s>h.t+1.) continue;
     vec3 m=o_+d*s,l=m-vec3(k.x,0.,k.y); vec2 z=vec2(.012,-.012); vec3 n=normalize(z.xyy*car(l+z.xyy)+z.yyx*car(l+z.yyx)+z.yxy*car(l+z.yxy)+z.xxx*car(l+z.xxx)); vec3 L=roadLight(m.x,m.z); vec3 paint=.5+.5*cos(vec3(0.,2.1,4.2)+float(i)*2.4); vec3 body=(paint*paint*.35+.05)*(L+.02)*(.3+.7*max(n.y,0.))*(.5+1.3*caustic(m.xz*.42,uTime*.55))+L*.08*(1.-clamp(dot(-d,n),0.,1.));
     float t0=min(h.t,60.),t1=mix(t0,s,show); c=mix(c*exp(-t0*ext),body*exp(-s*ext),show)*exp(t1*ext); h.t=t1; }
-  float far=min(h.t,60.); vec3 thru=exp(-far*ext); vec3 glow=vec3(0.); float j=ign(gl_FragCoord.xy); for(int i=0;i<8;i++){ float s=(float(i)+j)/8.*min(far,30.); vec3 q=o_+d*s; float up=clamp(q.y/max(uH,.1),0.,1.); float sh=.30+1.5*pow(caustic(q.xz*.26+vec2((uH-q.y)*.16,0.),uTime*.35),1.5)*up; glow+=(roadLight(q.x,q.z)*(.35+.65*up)+wallLight(step(0.,d.x),q.z,q.y+4.)*.35*up)*exp(-s*ext)*sh; } glow*=min(far,30.)/8.*.15;
-  return c*thru*2.1+glow*vec3(.80,1.,1.06)+vec3(.0016,.013,.018)*(1.-exp(-far*.09)); }
+  float far=min(h.t,60.); vec3 thru=exp(-far*ext); vec3 glow=vec3(0.); float reach=min(far,30.);
+  for(int i=0;i<6;i++){ float a=(float(i)+.5)/6.,s=a*a*reach; vec3 q=o_+d*s; float up=clamp(q.y/max(uH,.1),0.,1.); glow+=(roadLight(q.x,q.z)*(.35+.65*up)+wallLight(step(0.,d.x),q.z,q.y+4.)*.35*up)*exp(-s*ext)*a*reach; } glow*=.021;
+  // Neon comes down through the ripples in shafts, each the colour of whatever hangs above it.
+  // Shafts are parallel, so all that matters is the angle at which we look past them.
+  const vec3 l=vec3(.296,-.946,-.133); vec3 e=normalize(cross(l,uFw)); float turn=atan(dot(d,e),-dot(d,cross(l,e)));
+  for(int i=0;i<4;i++){ float k=float(i),s=2.6+k*k*1.9; vec3 q=o_+d*s; float dep=max(uH-q.y,0.); vec2 at=q.xz+l.xz/l.y*dep; float f=17.+k*9.; float b=vnoise(vec2(turn*f+uTime*(.16-.05*k)+k*17.,uTime*.22+k*5.))*.65+vnoise(vec2(turn*f*2.7-uTime*.21,k*9.+uTime*.3))*.35; b=smoothstep(.53,.80,b); b*=b; vec3 hue=roadLight(at.x*1.5,at.y+1.5); hue=max(mix(vec3(dot(hue,vec3(.3,.5,.2))),hue,2.8),0.); glow+=hue*b*exp(-s*ext)*(exp(-dep*(1.05-.10*k))*1.9+exp(-dep*.55)*.34)*smoothstep(0.,.10,dep)*smoothstep(s-1.5,s+1.5,far+1.)*(1.55-.20*k); }
+  return c*thru*2.3+glow*vec3(.86,1.,1.04)+vec3(.0016,.015,.021)*(1.-exp(-far*.07)); }
 
 void main(){
   vec2 n=vUv*2.-1.; vec3 d; if(uFish>.5){ float r=length(n)*${FISH}; if(r>1.45){ o=vec4(0.,0.,0.,1.); return; } vec2 a=normalize(n+1e-5)*sin(r); d=normalize(uRt*a.x+uUp*a.y+uFw*cos(r)); } else d=normalize(uFw+uRt*n.x*uHalf.x+uUp*n.y*uHalf.y);

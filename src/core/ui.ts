@@ -96,11 +96,21 @@ class Segments {
 
 /** Top-centre pill. Stays mounted across demos. */
 export class Switcher {
-  readonly root = el('nav', 'switcher glass', { 'aria-label': 'Scenes' });
+  readonly root: HTMLElement;
   private seg: Segments;
 
   constructor(specs: DemoSpec[], onPick: (i: number) => void) {
-    this.seg = new Segments(this.root, specs.map((s) => s.name), 'aria-current', onPick);
+    const track = el('div', 'track');
+    this.root = el('nav', 'switcher glass', { 'aria-label': 'Scenes' }, track);
+    this.seg = new Segments(track, specs.map((s) => s.name), 'aria-current', onPick);
+    // On a phone the names scroll, and fade out on whichever side there are more
+    const fade = () => {
+      const more = track.scrollWidth - track.clientWidth - track.scrollLeft;
+      track.style.setProperty('--l', `${clamp(track.scrollLeft, 0, 30)}px`);
+      track.style.setProperty('--r', `${clamp(more, 0, 30)}px`);
+    };
+    track.addEventListener('scroll', fade, { passive: true });
+    new ResizeObserver(fade).observe(track);
   }
 
   select(i: number) {

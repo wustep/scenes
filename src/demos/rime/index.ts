@@ -4,6 +4,7 @@ import { Bag, Pass, SkyBake, Spring, clamp, filmLUT, lerp, rng, smooth, type Uni
 import { Orbit } from '../../core/orbit';
 import { defaultLook } from '../../core/post';
 import type { Demo, DemoContext, PointerInfo } from '../../core/types';
+import { HOLE, RIP, Shards, Spray } from './burst';
 import { growFerns } from './ferns';
 import { AURORA, HOURS, SKY } from './sky';
 
@@ -34,7 +35,7 @@ const HEAD = /* glsl */ `
 precision highp float; precision highp sampler2D; precision highp samplerCube;
 ${NOISE}
 ${SKY}
-uniform samplerCube uEnv; uniform sampler2D uHeight; uniform float uIce,uR,uSoft; uniform vec3 uCenter,uDrift;
+uniform samplerCube uEnv; uniform sampler2D uHeight; uniform float uIce,uR,uSoft,uThere; uniform vec3 uCenter,uDrift;
 const float FIELD=${FIELD.toFixed(1)};
 float H(vec2 p){ return textureLod(uHeight,p/FIELD+.5,0.).r; }
 `;
@@ -64,7 +65,7 @@ vec3 bubbleShade(vec3 p){
   vec3 clear=vec3(1.)-vec3(.10,.09,.07)-.55*smoothstep(.80,.985,b); vec3 ice=vec3(.40,.47,.58)-.25*smoothstep(.75,.98,b);
   ice+=.22*(fbm3(vec2(atan(d.y,d.x)*3.,b*7.))-.45);
   vec3 k=mix(clear,ice,uIce); k+=vec3(.9,.8,.7)*exp(-sq((b-1.02)/.022))*(1.-.6*uIce);
-  return mix(k,vec3(1.),smoothstep(.99,1.03,b)*step(1.03,b));
+  return mix(vec3(1.),k,uThere*(1.-smoothstep(.99,1.03,b)*step(1.03,b)));
 }
 vec3 snowLit(vec3 p,vec3 V){
   float e=.012; vec2 q=p.xz; float hx=H(q+vec2(e,0.))-H(q-vec2(e,0.)), hz=H(q+vec2(0.,e))-H(q-vec2(0.,e));
@@ -79,7 +80,7 @@ vec3 snowLit(vec3 p,vec3 V){
   sh=mix(sh,.8,uSoft); vec3 st=sunTint()*uKey; vec3 bs=mix(bubbleShade(p),vec3(1.),uSoft*.8);
   float pocket=mix(.72,1.12,smoothstep(.05,.7,id1))*mix(.85,1.08,smoothstep(.05,.6,id2));
   vec3 sun=st*sh*bs*(wrap*1.05+.10+.55*pow(toward,3.)*(.35+.65*wrap));
-  float r=length(p.xz-uCenter.xz)/uR; float ao=1.-.55*exp(-sq(r/.52))-.12*exp(-r*.9);
+  float r=length(p.xz-uCenter.xz)/uR; float ao=1.-uThere*(.55*exp(-sq(r/.52))+.12*exp(-r*.9));
   vec3 amb=textureLod(uEnv,normalize(n+vec3(0.,.4,0.)),7.).rgb*vec3(.72,.92,1.30)*.78*ao;
   // Light that entered the snow elsewhere and leaked back out, bluer the further it went
   vec3 leak=st*vec3(.028,.050,.085)*(.6+.4*bs);
@@ -90,7 +91,7 @@ vec3 snowLit(vec3 p,vec3 V){
   tw+=smoothstep(.978,.998,a1)*smoothstep(.30,.05,id1)*9.; tw+=smoothstep(.985,.999,a2)*smoothstep(.34,.05,id2)*16.;
   c+=st*bs*(.25+.75*sh)*tw*fine*.55;
   // Frozen bubble glows onto the snow around it
-  c+=st*vec3(1.,.8,.7)*uIce*.058*exp(-r*1.7);
+  c+=st*vec3(1.,.8,.7)*uIce*uThere*.058*exp(-r*1.7);
   // A wind lifts the loose top layer and runs it along the surface in ropes
   float gale=abs(uDrift.z); if(gale>.12){ vec2 k=vec2(p.x-uDrift.x*1.3,p.z*3.4+.5*sin(p.x*.8+uTime*.3)); float veil=smoothstep(.50,.80,fbm(k*vec2(.7,1.)))*smoothstep(.12,.8,gale); c=mix(c,amb*1.35+st*(.10+.30*pow(toward,4.)),veil*.55); }
   vec3 d=-V; vec3 far_=snowFar(vec3(d.x,min(d.y,0.),d.z),dot(normalize(d.xz),normalize(uSun.xz)));
@@ -135,8 +136,9 @@ float bump(vec3 p){
 }
 `;
 
-const BUBBLE_FRAG = /* glsl */ `
-in vec3 vDir; in vec3 vP; out vec4 o;
+/** The skin itself, wet or frozen. `gTilt` turns it, for the pieces that have come away. */
+const SKIN = /* glsl */ `
+mat3 gTilt=mat3(1.); vec3 gWhere;
 void basis(vec3 n,out vec3 u,out vec3 v){ u=normalize(abs(n.y)<.98?cross(vec3(0.,1.,0.),n):cross(vec3(1.,0.,0.),n)); v=cross(n,u); }
 vec3 skin(vec3 p){ vec3 u,v; basis(p,u,v); float e=.02; float b=bump(p);
   float du=(bump(normalize(p+u*e))-b)/e, dv=(bump(normalize(p+v*e))-b)/e; return normalize(p-u*du-v*dv); }
@@ -165,17 +167,18 @@ vec4 ice(vec3 p,out vec3 u,out vec3 v){
   return vec4(max(ridge,film*.5+edge*.55),clamp(max(on*(.10+1.1*T.r),film)+edge*.30,0.,1.),g);
 }
 vec4 layer(vec3 p,vec3 N,vec3 rd,bool back){
-  vec3 V=-rd; float nv=clamp(abs(dot(N,V)),.02,1.); vec3 wp=uCenter+p*uR;
-  float t=clamp(uThick*textureLod(uFlow,upstream(p,uTau),0.).r,.008,1.); vec3 R=reflect(rd,N);
+  vec2 tear=torn(p); if(tear.x<=0.) return vec4(0.);
+  vec3 V=-rd; float nv=clamp(abs(dot(N,V)),.02,1.); vec3 wp=gWhere;
+  float t=clamp(uThick*textureLod(uFlow,upstream(p,uTau),0.).r*(1.+2.6*tear.y),.008,1.); vec3 R=reflect(rd,N);
   vec3 film=texture(uFilmLut,vec2(nv,t)).rgb; film=max(mix(vec3(dot(film,vec3(.2126,.7152,.0722))),film,1.3),0.);
   vec3 c=film*envAt(wp,R,4.*smoothstep(.2,.02,nv))*2.9; // the rim squeezes the whole horizon into a few pixels
   float a=clamp(dot(film,vec3(.33)),0.,1.)*1.15;
   if(uGrow>0.){
-    vec3 u,v; vec4 k=ice(p,u,v);
+    vec3 u,v; vec4 k=ice(p,u,v); u=gTilt*u; v=gTilt*v; vec3 pw=gTilt*p;
     if(k.y>.002){
       vec3 st=sunTint()*uKey*.19; vec3 ni=normalize(N*(back?-1.:1.)-(u*k.z+v*k.w)*2.6*(back?-1.:1.)); if(dot(ni,V)<.05) ni=normalize(ni+V*(.05-dot(ni,V)));
       float path=1.-exp(-(k.y*1.5+.05)/(nv*.8+.14));
-      float fs=max(dot(rd,uSun),0.); float lit=smoothstep(-1.15,1.05,dot(p,normalize(uSun+vec3(0.,.35,0.)))+.55*dot(ni,uSun)-.45*dot(p,vec3(-uSun.z,0.,uSun.x))); float hg=.22+3.4*pow(fs,9.)+1.1*pow(fs,2.);
+      float fs=max(dot(rd,uSun),0.); float lit=smoothstep(-1.15,1.05,dot(pw,normalize(uSun+vec3(0.,.35,0.)))+.55*dot(ni,uSun)-.45*dot(pw,vec3(-uSun.z,0.,uSun.x))); float hg=.22+3.4*pow(fs,9.)+1.1*pow(fs,2.);
       vec3 scat=st*hg*(.03+1.75*lit*lit*lit)*gGrain*1.7+textureLod(uEnv,ni,6.).rgb*vec3(.60,.95,1.55)*1.25;
       vec3 through=textureLod(uEnv,normalize(refract(rd,ni,1./1.31)+rd*.15),1.6).rgb;
       float F=.03+.97*pow(1.-clamp(dot(ni,V),0.,1.),5.);
@@ -189,19 +192,26 @@ vec4 layer(vec3 p,vec3 N,vec3 rd,bool back){
       c+=spec*.5*k.y*(1.-ia);
     }
   }
-  return vec4(c,min(a,1.));
-}
+  if(tear.y>.003){ // the rim is a cord of water with the light behind it
+    vec3 cord=envAt(wp,normalize(refract(rd,N,.75)),2.)*1.1+sunTint()*uKey*(1.-uSoft)*(.10+.9*pow(max(dot(rd,uSun),0.),4.)); float g=min(tear.y,1.); c=mix(c,cord,g*.8); a=mix(a,1.,g*.75); }
+  return vec4(c,min(a,1.))*tear.x;
+}`;
+
+const BUBBLE_FRAG = /* glsl */ `
+in vec3 vDir; in vec3 vP; out vec4 o;
 void main(){
   vec3 rd=normalize(vP-cameraPosition); vec3 p=normalize(vDir);
   vec3 N=skin(p); if(dot(N,rd)>0.) N=normalize(N-1.01*dot(N,rd)*rd);
   // The far wall, found analytically
   vec3 oc=p; float b=dot(oc,rd); vec3 q=normalize(oc-2.*b*rd); vec3 Nb=skin(q);
-  vec4 F=layer(p,N,rd,false);
+  gWhere=uCenter+p*uR; vec4 F=layer(p,N,rd,false); gWhere=uCenter+q*uR;
   vec4 B=vec4(0.); float clear_=smoothstep(-.02,.05,uCenter.y+q.y*uR-H(uCenter.xz+q.xz*uR)); if(clear_>0.) B=layer(q,-Nb,rd,true)*clear_;
-  o=vec4(F.rgb+B.rgb*(1.-F.a),F.a+B.a*(1.-F.a));
+  o=vec4(F.rgb+B.rgb*(1.-F.a),F.a+B.a*(1.-F.a)); if(uHole.w>=0.&&o.a<=0.) discard;
 }`;
 
-export function createRime({ renderer, twist, calm }: DemoContext): Demo {
+const SURFACE = HEAD + FLOW + FILM + HOLE + SKIN;
+
+export function createRime({ renderer, canvas, twist, calm }: DemoContext): Demo {
   const bag = new Bag();
   const scene = new THREE.Scene();
   const overlay = new THREE.Scene();
@@ -225,7 +235,19 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
   const heightRT = bag.add(new THREE.WebGLRenderTarget(1536, 1536, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
   const heightPass = new Pass(HEIGHT);
   heightPass.render(renderer, heightRT);
+  // And a rough copy to keep on this side, for things that land on it
+  const LIE = 128;
+  const lieRT = new THREE.WebGLRenderTarget(LIE, LIE, { type: THREE.FloatType, depthBuffer: false });
+  const lies = new Float32Array(LIE * LIE * 4);
+  heightPass.render(renderer, lieRT);
+  renderer.readRenderTargetPixels(lieRT, 0, 0, LIE, LIE, lies);
+  renderer.setRenderTarget(null);
+  lieRT.dispose();
   heightPass.dispose();
+  const lie = (x: number, z: number) => {
+    const at = (v: number) => clamp(Math.floor((v / FIELD + 0.5) * LIE), 0, LIE - 1);
+    return lies[(at(z) * LIE + at(x)) * 4];
+  };
 
   const rand = rng(12);
   const v3 = () => new THREE.Vector3();
@@ -296,7 +318,10 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
     uFlow: { value: flowRT[0].texture },
     uRise: { value: 0.34 },
     uTau: { value: 0 },
+    uHole: { value: new THREE.Vector4(0, 1, 0, -1) },
+    uThere: { value: 1 },
   };
+  const hole = U.uHole.value as THREE.Vector4;
   const colours = U.uPal.value as THREE.Color[];
   const strength = U.uSkyK.value as THREE.Vector4;
   const sky = bag.add(new SkyBake(renderer, `#define BAKE 1\n${NOISE}${SKY}`, { uSun: U.uSun, uPal: U.uPal, uSkyK: U.uSkyK, uKey: U.uKey, uCold: U.uCold, uTime: U.uTime, uAur: U.uAur }, 640));
@@ -421,7 +446,7 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
   const over = { transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor } as const;
   const bubble = new THREE.Mesh(
     new THREE.IcosahedronGeometry(1, 48),
-    mat(`uniform vec3 uCenter; uniform float uR; ${FILM} out vec3 vDir; out vec3 vP; void main(){ vDir=position; vP=uCenter+uR*position*(1.+bump(position))+uLean*(.5+.5*position.y); gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`, `${HEAD}${FLOW}${FILM}${BUBBLE_FRAG}`, over),
+    mat(`uniform vec3 uCenter; uniform float uR; ${FILM} out vec3 vDir; out vec3 vP; void main(){ vDir=position; vP=uCenter+uR*position*(1.+bump(position))+uLean*(.5+.5*position.y); gl_Position=projectionMatrix*viewMatrix*vec4(vP,1.); }`, `${SURFACE}${BUBBLE_FRAG}`, over),
   );
   bubble.frustumCulled = false;
   overlay.add(bubble);
@@ -483,6 +508,11 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
       front ? 6 : -5,
     ),
   );
+
+  const spray = new Spray(quad(420), mat, over, HEAD, focus);
+  add(spray.mesh, 5.5);
+  const shards = new Shards(bag, NUCLEI, TAPS, mat, over, SURFACE, lie);
+  add(shards.mesh, 0.5);
 
   bag.tree(scene);
   bag.tree(overlay);
@@ -598,7 +628,7 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
   const orbitTmp = v3();
 
   function simulate(dt: number, time: number, stiff: number) {
-    const slow = Math.pow(radius.x, -1.5);
+    const slow = Math.pow(Math.max(radius.x, 0.62), -1.5);
     const blow = calm ? 0 : (0.3 + Math.abs(state.wind) * 1.5) * (1 - stiff);
     for (let i = 0; i < 21; i++) {
       const w = omega[i] * slow;
@@ -613,6 +643,43 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
     lean.addScaledVector(leanV, dt);
   }
 
+  let without = 0; // seconds until somebody blows another
+  let blown = 9; // and how long ago they started
+  let cracks = 0;
+  let burst = 0;
+  let chill = twist ? 1 : 0;
+  let frameOn = 1;
+
+  /** One tap is enough while it is wet. Ice takes two. */
+  function touchOff(at: THREE.Vector3, solid: boolean) {
+    burst++;
+    cracks = 0;
+    if (solid) {
+      shards.go(at, center, radius.x, { uNuc: nuclei, uNucT: nucleiT, uTap: taps, uTapT: tapsT, uTurn: turn, uGrow: grow });
+      bubble.visible = false;
+      without = 2.1;
+    } else {
+      spray.go(at, center, radius.x);
+      hole.set(at.x, at.y, at.z, 0);
+      without = 1.15;
+      const y = Y(at);
+      for (let i = 0; i < 21; i++) shV[i] -= y[i] * 0.9;
+    }
+  }
+  function blowAnother() {
+    bubble.visible = true;
+    hole.w = -1;
+    blown = 0;
+    radius.x = 0.02;
+    radius.v = 0;
+    grow = frozen ? 0.02 : 0;
+    sh.fill(0);
+    shV.fill(0);
+    lean.set(0, 0, 0);
+    leanV.set(0, 0, 0);
+    taps.forEach((t) => (t.w = -1));
+  }
+
   let tau = 0;
   const q4 = new THREE.Quaternion();
   const m4 = new THREE.Matrix4();
@@ -620,18 +687,30 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
   let frame = 0;
 
   function update(dt: number, time: number) {
-    if (frozen) grow = Math.min(GROW_MAX, grow + dt * state.growth);
+    spray.step(dt);
+    shards.step(dt);
+    cracks *= Math.exp(-dt * 1.1);
+    if (hole.w >= 0) {
+      hole.w += dt * RIP;
+      if (hole.w > 3.5) bubble.visible = false;
+    }
+    if (without > 0 && (without -= dt) <= 0) blowAnother();
+    blown += dt;
+    U.uThere.value = lerp(U.uThere.value as number, without > 0 ? 0 : 1, 1 - Math.exp(-dt * (without > 0 ? 9 : 5)));
+
+    if (without > 0 || blown < 1.1) grow = Math.min(grow, without > 0 ? grow : 0.02);
+    else if (frozen) grow = Math.min(GROW_MAX, grow + dt * state.growth);
     else grow = Math.max(0, grow - dt * 1.1);
     melt = clamp(grow / GROW_MAX);
     const stiff = smooth(0.15, 0.8, melt);
     const loose = 1 - smooth(0.1, 0.6, melt);
 
     // Blowing it up stretches the same soap over more bubble, so the film thins
-    radius.target = stiff > 0.4 ? radius.target : state.size;
+    radius.target = stiff > 0.4 ? radius.target : state.size * smooth(-0.1, 1.2, blown);
     const was = radius.x;
     radius.step(dt);
     const swell = (radius.x - was) / Math.max(dt, 1e-3);
-    if (Math.abs(swell) > 0.02) shV[2] += swell * dt * 1.6;
+    if (Math.abs(swell) > 0.02) shV[2] += clamp(swell, -0.7, 0.7) * dt * 1.6;
     center.y = radius.x - SINK;
     U.uR.value = radius.x;
     U.uThick.value = clamp(state.film / (radius.x * radius.x), 0.03, 1);
@@ -683,10 +762,13 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
     drift.y += dt * (0.42 + 0.25 * state.fall);
     drift.z = gust.x;
     fallGeo.instanceCount = Math.round(FALL * state.fall * state.fall);
-    focus.value = camera.position.distanceTo(center) - 0.55;
+    // The camera waits for the next one
+    frameOn = lerp(frameOn, without > 0 || blown < 2 ? state.size : radius.x, 1 - Math.exp(-dt * 6));
+    focus.value = camera.position.distanceTo(pv.set(0, frameOn - SINK, 0)) - 0.55;
 
     // The light drains out of the sky as the temperature falls
-    const cold = smooth(0, 0.85, melt);
+    chill += (smooth(0, 0.85, melt) - chill) * (1 - Math.exp(-dt * 1.6)); // it doesn't warm up because you broke something
+    const cold = chill;
     if (Math.abs(cold - (U.uCold.value as number)) > 0.004) {
       U.uCold.value = cold;
       skyDirty = true;
@@ -704,13 +786,14 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
 
     look.shadowTint.setRGB(lerp(0.96, 0.88, cold), lerp(0.99, 0.98, cold), lerp(1.05, 1.14, cold));
     look.exposure = state.exposure * base.exposure * lerp(1, 1.12, cold);
-    orbit.target.y = 0.74 + (radius.x - 1) * 0.72;
+    orbit.target.y = 0.74 + (frameOn - 1) * 0.72;
     orbit.step(dt);
     look.focus = focus.value;
   }
 
   const ray = v3();
   function hitBubble(p: PointerInfo, out: THREE.Vector3) {
+    if (without > 0) return false;
     const oc = ray.copy(p.ray.origin).sub(center);
     const b = oc.dot(p.ray.direction);
     const h = b * b - (oc.lengthSq() - radius.x * radius.x);
@@ -718,6 +801,7 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
     out.copy(p.ray.direction).multiplyScalar(-b - Math.sqrt(h)).add(oc).normalize();
     return true;
   }
+  let since = 0;
   const dir = v3();
   const last = v3();
   const side = v3();
@@ -728,9 +812,14 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
   function pointer(p: PointerInfo) {
     const on = hitBubble(p, dir);
     const soft = 1 - smooth(0.15, 0.8, melt);
+    if (!holding) {
+      if (on) canvas.dataset.cursor = soft < 0.3 ? 'grab' : 'touch';
+      else delete canvas.dataset.cursor;
+    }
     if (p.type === 'down') {
       if (!on) return false;
       holding = true;
+      since = performance.now();
       moved = 0;
       holdDir.copy(dir);
       const y = Y(dir);
@@ -772,7 +861,10 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
       for (let i = 0; i < 21; i++) shF[i] = -y[i] * 1.5 * state.wobble;
     }
     if (p.type === 'up') {
-      if (holding && frozen && moved < 0.03) {
+      const quick = holding && moved < 0.03 && performance.now() - since < 380 && blown > 0.7;
+      if (quick && soft > 0.3) touchOff(holdDir, false);
+      else if (quick && (cracks += 1) > 1.4) touchOff(holdDir, true);
+      else if (holding && frozen && moved < 0.03) {
         taps[tapIndex].set(holdDir.x, holdDir.y, holdDir.z, 0);
         tapsT[tapIndex].set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).projectOnPlane(holdDir).normalize();
         tapIndex = (tapIndex + 1) % TAPS;
@@ -858,12 +950,16 @@ export function createRime({ renderer, twist, calm }: DemoContext): Demo {
       { key: 'exposure', get: () => state.exposure, set: (v) => (state.exposure = v), min: 0.4, max: 2 },
       { key: 'celsius', get: () => temp.x, digits: 1 },
       { key: 'frozen', get: () => melt * 100, digits: 0 },
+      { key: 'burst', get: () => burst, digits: 0 },
     ],
     update,
     pointer,
     orbit: (dx, dy) => orbit.drag(dx, dy),
     zoom: (d) => orbit.zoom(d),
     resize: (a) => orbit.resize(a),
-    dispose: () => bag.dispose(),
+    dispose: () => {
+      delete canvas.dataset.cursor;
+      bag.dispose();
+    },
   };
 }

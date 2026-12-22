@@ -19,8 +19,8 @@ const SPECS: DemoSpec[] = [
   {
     name: 'Rime',
     slug: 'rime',
-    hint: 'Push the bubble',
-    twistHint: 'Tap the film to seed a crystal',
+    hint: 'Stroke the bubble, or burst it',
+    twistHint: 'Turn it, or tap twice to break it',
     twistLabel: 'Freeze',
     accent: '#ff9d6b',
     load: () => import('./demos/rime').then((m) => m.createRime),
@@ -37,7 +37,7 @@ const SPECS: DemoSpec[] = [
   {
     name: 'Spectra',
     slug: 'spectra',
-    hint: 'Drag the glass, or turn it by its ring',
+    hint: 'Drag the glass, or stir the haze',
     twistHint: 'Watch each colour take its own time',
     twistLabel: 'Slow light',
     accent: '#9fc4ff',
@@ -46,7 +46,7 @@ const SPECS: DemoSpec[] = [
   {
     name: 'Medusa',
     slug: 'medusa',
-    hint: 'Stir the water, or touch the bell',
+    hint: 'Touch the bell, or scatter the fish',
     twistHint: 'Everything you disturb lights up',
     twistLabel: 'Lights out',
     accent: '#6fd3ff',
@@ -56,10 +56,28 @@ const SPECS: DemoSpec[] = [
     name: 'Nocturne',
     slug: 'nocturne',
     hint: `Draw on the glass, ${touch ? 'pinch' : 'scroll'} to pull focus`,
-    twistHint: 'Drag the waterline, watch the koi',
+    twistHint: 'Hold a finger under water for the koi',
     twistLabel: 'High tide',
     accent: '#ff7eb6',
     load: () => import('./demos/nocturne').then((m) => m.createNocturne),
+  },
+  {
+    name: 'Velata',
+    slug: 'velata',
+    hint: 'Pull the silk, or lift the veil',
+    twistHint: 'Marble, except where you touch it',
+    twistLabel: 'Petrify',
+    accent: '#e8a08c',
+    load: () => import('./demos/velata').then((m) => m.createVelata),
+  },
+  {
+    name: 'Sansui',
+    slug: 'sansui',
+    hint: 'Rake the gravel, or move a stone',
+    twistHint: 'Lead the cranes through the clouds',
+    twistLabel: 'Ascend',
+    accent: '#b9cc7c',
+    load: () => import('./demos/sansui').then((m) => m.createSansui),
   },
 ];
 
@@ -166,12 +184,12 @@ function boot() {
     pt = e.timeStamp;
     return out;
   };
-  // Two fingers do what the scroll wheel does
+  // Two fingers zoom and turn at once, whatever they are on
   const fingers = new Map<number, PointerEvent>();
-  let span = 0;
-  const spread = () => {
+  let grip = { span: 0, x: 0, y: 0 };
+  const pinch = () => {
     const [a, b] = [...fingers.values()];
-    return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    return { span: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
   };
   canvas.addEventListener('pointerdown', (e) => {
     if (!demo) return;
@@ -180,13 +198,15 @@ function boot() {
     if (fingers.size === 2) {
       if (held === 'demo') demo.pointer(info('up', e));
       held = 'pinch';
-      span = spread();
+      grip = pinch();
     }
     if (held) return;
     px = e.clientX;
     py = e.clientY;
     pt = e.timeStamp;
-    held = demo.pointer(info('down', e)) ? 'demo' : 'orbit';
+    // The other button, or Shift, gets past anything that would rather be picked up
+    const aside = e.button > 0 || e.shiftKey;
+    held = !aside && demo.pointer(info('down', e)) ? 'demo' : 'orbit';
     canvas.classList.add('is-held');
     panel?.touched();
   });
@@ -195,9 +215,10 @@ function boot() {
     if (fingers.has(e.pointerId)) fingers.set(e.pointerId, e);
     if (held === 'pinch') {
       if (fingers.size !== 2) return;
-      const now = spread();
-      demo.zoom((span - now) * 2.4);
-      span = now;
+      const now = pinch();
+      demo.zoom((grip.span - now.span) * 2.4);
+      demo.orbit(now.x - grip.x, now.y - grip.y);
+      grip = now;
       return;
     }
     const p = info('move', e);
@@ -214,13 +235,16 @@ function boot() {
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
   canvas.addEventListener('pointerleave', () => delete canvas.dataset.cursor);
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener(
     'wheel',
     (e) => {
       e.preventDefault();
       if (!demo) return;
       const p = info('move', e);
-      if (!demo.scroll?.(p, e.deltaY)) demo.zoom(e.deltaY);
+      // A pinch on a trackpad arrives as a very small scroll with Ctrl held
+      const by = e.deltaY * (e.ctrlKey ? 7 : 1);
+      if (!demo.scroll?.(p, by)) demo.zoom(by);
     },
     { passive: false },
   );
@@ -249,6 +273,8 @@ function boot() {
 
     frames++;
     if (frames === 30) document.documentElement.dataset.ready = String(index + 1);
+    // Whatever the twist will need, so that it doesn't have to be waited for
+    if (frames === 50) renderer.compile(demo.scene, demo.camera);
     if (!pinned && frames > 40 && !settled.has(live)) adapt(raw);
   };
 

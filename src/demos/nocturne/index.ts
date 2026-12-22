@@ -3,7 +3,7 @@ import { NOISE } from '../../core/glsl';
 import { Bag, Pass, Spring, clamp, lerp, rng, smooth, type Uniforms } from '../../core/gpu';
 import { defaultLook } from '../../core/post';
 import type { Demo, DemoContext, PointerInfo } from '../../core/types';
-import { KOI, SCHOOL, koiGeometry, koiMaterial } from './koi';
+import { SCHOOL, School, koiGeometry, koiMaterial } from './koi';
 import { Group, buildStreet } from './signs';
 import { CARS, FISH, LIGHTMAP, MAX_BOARDS, MAX_LIGHTS, MEN, POINT_FRAG, POINT_VERT, STREET, VIEW } from './street';
 
@@ -41,7 +41,7 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
   look.shadowTint.setRGB(0.97, 0.99, 1.04);
   look.highTint.setRGB(1.01, 1, 0.985);
 
-  const state = { focus: twist ? 1 : 0, wind: 0.12, rain: 0.55, fog: 0.27, hour: 1, traffic: 1, iris: 1, exposure: 1 };
+  const state = { focus: twist ? 1 : 0, wind: 0.12, rain: 0.55, fog: 0.56, hour: 1, traffic: 1, iris: 1, exposure: 1 };
   const street = buildStreet();
   [street.points, street.windows, street.atlas].forEach((x) => bag.add(x));
 
@@ -185,7 +185,8 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
 
   const fishGeo = koiGeometry();
   const fishBody = new THREE.InstancedBufferAttribute(new Float32Array(SCHOOL * 4), 4);
-  const fishLook = new THREE.InstancedBufferAttribute(new Float32Array(SCHOOL * 2), 2);
+  const fishLook = new THREE.InstancedBufferAttribute(new Float32Array(SCHOOL * 3), 3);
+  const school = new School();
   fishGeo.setAttribute('aFish', fishBody);
   fishGeo.setAttribute('aLook', fishLook);
   fishGeo.instanceCount = SCHOOL;
@@ -307,7 +308,7 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
       ${VIEW}
       in vec2 vUv; out vec4 o; uniform sampler2D uWater,uFogMap,uPano,uSoft,uWide; uniform float uRows,uWet;
       vec2 field(vec2 u){ return texture(uWater,u).rg; }
-      vec3 beyond(vec3 d,float lod){ float r=acos(clamp(-d.z,-1.,1.))/${FISH}; return textureLod(uPano,normalize(d.xy+1e-6)*min(r,1.)*.5+.5,lod).rgb; }
+      vec3 beyond(vec3 d,float lod){ float r=acos(clamp(-d.z,-1.,1.))/${FISH}; vec3 c=textureLod(uPano,normalize(d.xy+1e-6)*min(r,1.)*.5+.5,lod).rgb; float l=dot(c,vec3(.25,.6,.15)); return max(mix(vec3(l),c,1.45),0.)/(1.+.42*l); }
       // What the eye sees through water whose far side leans by phi toward dir
       vec3 through(vec3 ray,vec2 dir,float phi,float lod,out float lost){
         vec3 N=vec3(dir*sin(phi),-cos(phi)); vec3 t=refract(ray,-N,1.33); lost=1.; if(dot(t,t)<.5) return vec3(0.); lost=.02+.98*pow(1.-clamp(dot(t,N),0.,1.),4.); return beyond(t,lod)*(1.-lost); }
@@ -327,7 +328,7 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
         float shade=smoothstep(${(EDGE - 0.17).toFixed(3)},${EDGE.toFixed(3)},f.r)*(1.-a)*.22;
         // Condensation: droplets too small to see, scattering whatever is behind them
         float m=texture(uFogMap,vUv).r; float grain=vnoise(px*.55)*.5+vnoise(px*.21+7.)*.5; float mist=smoothstep(.0,1.,m*(.72+.56*grain))*.95*(1.-a)*(uWet>.5?mix(.22,1.,smoothstep(-.03,.03,dl)):1.); // cold water keeps its half of the window clear
-        vec3 veil=mix(soft,wide,.62)*(.80+.34*grain)+vec3(.0045,.0052,.0068);
+        vec3 veil=mix(soft,wide,.74)*(.94+.42*grain+.30*m*m)+vec3(.0060,.0068,.0092);
         vec4 s=vec4(c*a+veil*mist,a+mist*(1.-a)*1.); s.a=min(a+mist,1.); s.a+=shade*(1.-s.a);
         if(uWet>.5){
           // The meniscus: water climbing the glass, a lens the width of the window
@@ -534,16 +535,27 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
     }
   }
 
+  /** A fingertip pulled across the glass. What it wipes off is left standing along both sides. */
+  let bank = 0;
+  function stroke(ox: number, oy: number, x: number, y: number, R: number) {
+    const d = Math.hypot(x - ox, y - oy);
+    wipeFog.put(ox, oy, x, y, R * 1.12, 0, 0.985, 0.78);
+    const steps = Math.ceil(d / R);
+    let water = 0;
+    for (let k = 1; k <= steps; k++) water += drink(lerp(ox, x, k / steps), lerp(oy, y, k / steps), R * 0.85);
+    for (bank += d; bank > 0; bank -= 0.0052 + 0.009 * rand()) {
+      const u = clamp(bank / (d || 1));
+      const side = (rand() < 0.5 ? -1 : 1) * R * (1.02 + 0.16 * rand());
+      if (rand() < 0.25 + state.fog) land(lerp(x, ox, u) - ((y - oy) / (d || 1)) * side, lerp(y, oy, u) + ((x - ox) / (d || 1)) * side, 0.0011 + 0.0028 * rand() ** 2);
+    }
+    return water;
+  }
+
   function finger_(x: number, y: number, lift: boolean) {
     const { x: ox, y: oy } = finger;
     const d = Math.hypot(x - ox, y - oy);
     const R = 0.027;
-    if (d > 0.002) {
-      wipeFog.put(ox, oy, x, y, R * 1.12, 0, 0.97, 0.72);
-      const steps = Math.ceil(d / R);
-      for (let k = 1; k <= steps; k++) finger.carry += drink(lerp(ox, x, k / steps), lerp(oy, y, k / steps), R * 0.85);
-      finger.carry += d * R * 1.1e-4 * state.fog;
-    }
+    if (d > 0.002) finger.carry += stroke(ox, oy, x, y, R) + d * R * 1.1e-4 * state.fog;
     // Whatever stood in the way is pushed along
     for (let i = drops.length - 1; i >= 0; i--) {
       const k = drops[i];
@@ -598,33 +610,77 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
       renderer.render(wipeFog.scene, noCamera);
     }
     // Slow changes are applied in steps large enough for half floats to notice
-    dry += dt;
-    if (++frames % 10 === 0) {
-      (fadePass.uniforms.uTo.value as THREE.Vector2).set(state.fog, 1 - Math.exp(-dry * 0.09));
+    const fade = (to: number, by: number) => {
+      (fadePass.uniforms.uTo.value as THREE.Vector2).set(to, by);
       fadePass.render(renderer, t.fog);
+    };
+    dry += dt;
+    frames++;
+    if (frames % 10 === 0) {
+      fade(steam(), 1 - Math.exp(-dry * 0.055));
       dry = 0;
+    }
+    // More steam or less shows at once, everywhere in proportion, so a drawing outlives it
+    const now = steam();
+    if (frames % 2 === 0 && now !== misted) {
+      if (now < misted) fade(0, 1 - now / misted);
+      else fade(1, 1 - (1 - now) / (1 - misted));
+      misted = now;
     }
   }
   let dry = 0;
+  let misted = 0;
+  /** How misted the glass wants to be. Flood water keeps it cold and clear. */
+  const steam = () => state.fog * lerp(1, 0.45, smooth(0.2, 0.9, tide));
+
+  /** Somebody has been here before. They breathed on the glass, and drew in it. */
+  function keepsake() {
+    const size = Math.min(1, aspect * 1.35);
+    const [cx, cy, s] = [aspect * 0.565, 0.35, 0.0076 * size];
+    for (let i = 0; i < 9; i++) {
+      const a = i * 2.4;
+      const r = i ? 0.075 * size : 0;
+      wipeFog.put(cx + r * Math.cos(a), cy + r * Math.sin(a), cx + r * Math.cos(a) * 1.3, cy + r * Math.sin(a) * 1.1, 0.19 * size, 1, 0.42, 0);
+    }
+    drawWater(0);
+    let px = 0;
+    let py = 0;
+    for (let i = 0; i <= 64; i++) {
+      const a = (i / 64) * 6.05 + 0.12;
+      const x = cx - s * 16 * Math.sin(a) ** 3 + 0.0016 * Math.sin(i * 1.7);
+      const y = cy + s * (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a)) + 0.0016 * Math.cos(i * 2.3);
+      if (i) stroke(px, py, x, y, 0.018 * size);
+      px = x;
+      py = y;
+    }
+    // Two places where it has started to run
+    for (const [u, y, len, r] of [[-8.2 * s, cy - s * 6.4, 0.1, 0.0085 * size], [0.4 * s, cy - s * 17.4, 0.17, 0.0125 * size]]) {
+      wipeFog.put(cx + u, y, cx + u + 0.002, y - len, r, 0, 0.94, 0.6);
+      drink(cx + u, y - len * 0.5, 0.012);
+      birth(cx + u + 0.002, y - len, r * 1.05);
+    }
+  }
 
   const black = new THREE.Color(0);
   function fill() {
     // Start in the middle of a wet night, not at the first drop
     const t = glass!;
     renderer.setRenderTarget(t.fog);
-    renderer.setClearColor(new THREE.Color(state.fog, state.fog, state.fog), 1);
+    misted = steam();
+    renderer.setClearColor(new THREE.Color().setScalar(misted), 1);
     renderer.clear();
     renderer.setClearColor(black, 0);
     drops.length = 0;
     cells.forEach((c) => (c.length = 0));
     const wet = 0.25 + state.rain;
-        for (let i = 0; i < 190 * wet; i++) birth(rand() * aspect, rand(), bead());
-    for (let i = 0; i < 12; i++) birth(rand() * aspect, 0.3 + rand() * 0.9, 0.02 + rand() * 0.009);
+    for (let i = 0; i < 190 * wet; i++) birth(rand() * aspect, rand(), bead());
+    for (let i = 0; i < 26 * wet; i++) birth(rand() * aspect, 0.2 + rand() * 1.3, 0.019 + rand() * 0.011);
     for (let i = 0; i < 1500 * wet; i++) land(rand() * aspect, rand(), speck() * (0.6 + 0.4 * rand()));
     for (let i = 0; i < 150; i++) {
       weather(1 / 20, i / 20 - 8);
       if (i % 2) drawWater(1 / 10);
     }
+    if (!flooded) keepsake();
   }
 
   // ---- The flood ----------------------------------------------------------
@@ -677,34 +733,18 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
     { x: -5.4, z: 36, v: -1.1, cross: false },
     { x: 5.4, z: 25, v: 1.15, cross: false },
   ];
+  // A storm, somewhere behind the houses. Never more than two or three strokes to a second.
+  const sky = { bolt: 0, wait: 11, left: 0 };
+  const bait = new THREE.Vector3();
+  function storm(dt: number) {
+    sky.bolt *= Math.exp(-dt * 6.5);
+    if (calm || (sky.wait -= dt) > 0) return;
+    if (!sky.left) sky.left = 1 + Math.floor(rand() * 2.4);
+    sky.bolt = Math.max(sky.bolt, 0.4 + 0.6 * rand());
+    sky.wait = --sky.left ? 0.4 + 0.3 * rand() : lerp(40, 8, state.rain) * (0.6 + 0.9 * rand());
+  }
   let hourMix = HOURS[1];
   let fovY = 34;
-
-  /** Slow loops around the street, each at its own depth. */
-  function swim(t: number, level: number) {
-    const at = KOI.map((_, i) => {
-      const a = t * (0.105 + i * 0.011) * (i % 2 ? -1 : 1) + i * 2.3 + 0.9;
-      const s = i % 2 ? -1 : 1;
-      const [cx, cz, rx, rz, y] = [
-        [-0.6, 6.2, 2.3, 1.5, 3.25],
-        [1.2, 8.4, 2.5, 2.2, 2.55],
-        [0.2, 10.5, 3.4, 2.6, 1.9],
-        [-1.4, 12.5, 3, 3, 3.1],
-        [1.6, 15, 3.6, 4, 2.3],
-        [0, 18, 4.2, 4, 1.4],
-        [-0.5, 22, 4.4, 5, 2.7],
-      ][i];
-      return { i, x: cx + Math.cos(a) * rx, y: Math.min(y + 0.18 * Math.sin(t * 0.4 + i * 2), level - 0.45), z: cz + Math.sin(a) * rz, turn: Math.atan2(Math.cos(a) * rz * s, -Math.sin(a) * rx * s) };
-    });
-    // Fins are clear, so the far fish go down first
-    at.sort((a, b) => b.z - a.z);
-    at.forEach((f, k) => {
-      way[k].set(f.x, f.y, f.z, f.turn);
-      fishBody.set(KOI[f.i].body, k * 4);
-      fishLook.set(KOI[f.i].look, k * 2);
-    });
-    fishBody.needsUpdate = fishLook.needsUpdate = true;
-  }
 
   let settling = 0;
   function resize(dt: number) {
@@ -765,10 +805,12 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
     const k = 1 - Math.exp(-dt * 1.7);
     const mix = (a: V3, b: V3): V3 => [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)];
     hourMix = { low: mix(hourMix.low, h.low), high: mix(hourMix.high, h.high), air: mix(hourMix.air, h.air), mist: mix(hourMix.mist, h.mist), thick: lerp(hourMix.thick, h.thick, k), signs: lerp(hourMix.signs, h.signs, k), rooms: lerp(hourMix.rooms, h.rooms, k), bulbs: lerp(hourMix.bulbs, h.bulbs, k) };
-    (S.uSkyA.value as THREE.Vector3).set(...hourMix.low);
-    (S.uSkyB.value as THREE.Vector3).set(...hourMix.high);
-    (S.uMistCol.value as THREE.Vector3).set(...hourMix.mist);
-    (lightPass.uniforms.uAmb.value as THREE.Vector3).set(...hourMix.air);
+    storm(dt);
+    const flash = (v: unknown, c: V3, r: number, g: number, b: number) => (v as THREE.Vector3).set(c[0] + r * sky.bolt, c[1] + g * sky.bolt, c[2] + b * sky.bolt);
+    flash(S.uSkyA.value, hourMix.low, 0.55, 0.68, 1.1);
+    flash(S.uSkyB.value, hourMix.high, 0.3, 0.4, 0.8);
+    flash(S.uMistCol.value, hourMix.mist, 0.06, 0.08, 0.15);
+    flash(lightPass.uniforms.uAmb.value, hourMix.air, 0.3, 0.38, 0.62);
     S.uMist.value = hourMix.thick * (0.6 + state.rain * 0.9);
     S.uRain.value = state.rain;
     S.uGale.value = Math.abs(state.wind);
@@ -805,7 +847,17 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
       }
       men[i].set(dryRoad > 0.02 ? m.x : 99, m.z, m.v, i * 0.37);
     });
-    if (tide > 0.2) swim(t, level);
+    if (tide > 0.2) {
+      if (finger.down && finger.y < (V.uLine.value as number) - 0.02) {
+        // What the finger points at, a few strides out. Things in water look nearer than they are.
+        const half = V.uHalf.value as THREE.Vector2;
+        const z = 4.6;
+        bait.copy(eye).addScaledVector(vec('uFw'), z).addScaledVector(vec('uRt'), (((finger.x / aspect) * 2 - 1) * half.x * z) / 1.27).addScaledVector(vec('uUp'), ((finger.y * 2 - 1) * half.y * z) / 1.27);
+        school.call(bait);
+      }
+      school.step(Math.min(dt, 1 / 30), t, level);
+      school.put(way, fishBody, fishLook);
+    } else school.awake = false;
 
     resize(dt);
     const q = T!;
@@ -990,6 +1042,7 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
       { key: 'focus', get: () => state.focus, set: (v) => (state.focus = v), min: 0, max: 1 },
       { key: 'rain', get: () => state.rain, set: (v) => (state.rain = v), min: 0, max: 1 },
       { key: 'wind', get: () => state.wind, set: (v) => (state.wind = v), min: -1, max: 1 },
+      { key: 'lightning', get: () => sky.bolt, set: (v) => (sky.bolt = v), min: 0, max: 1 },
       { key: 'traffic', get: () => state.traffic, set: (v) => (state.traffic = v), min: 0, max: 1 },
       { key: 'exposure', get: () => state.exposure, set: (v) => (state.exposure = v), min: 0.4, max: 2.4 },
       { key: 'drops', get: () => beads, digits: 0 },

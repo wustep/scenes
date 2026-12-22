@@ -153,10 +153,11 @@ vec3 around(vec3 p,vec3 R,float lod){
 }
 const vec3 CHROME=vec3(.60,.585,.565); const vec2 RING=vec2(.56,.15);
 vec3 fluid(vec3 P,vec3 N,vec3 V,float march){
-  float nv=clamp(dot(N,V),0.,1.); vec3 R=reflect(-V,N);
-  float rough=.02; vec3 refl;
+  // How far the surface turns inside this one pixel. A spike seen edge-on turns a long way, and holds a blur of the room, not a sample of it.
+  float turn=min(max(length(dFdx(N)),length(dFdy(N))),1.);
+  float nv=clamp(max(dot(N,V),turn*.55),0.,1.); vec3 R=reflect(-V,N); vec3 refl;
   float hit=march>.5?selfHit(P+N*.012,R):0.;
-  vec3 e=around(P,R,.6);
+  vec3 e=around(P,R,max(.6,log2(turn*420.+1e-4)));
   if(uT<.5&&uKind!=1) for(int i=0;i<(uKind==0?1:2);i++){ // the magnet, seen in the liquid
     vec3 C=uKind==0?uMag:uSrc[i].xyz; vec3 oc=P-C; float b=dot(oc,R),c=dot(oc,oc)-uMagR*uMagR,h=b*b-c;
     if(h>0.&&-b-sqrt(h)>0.){ vec3 q=P+R*(-b-sqrt(h)); vec3 n2=normalize(q-C); vec3 R2=reflect(R,n2);
@@ -170,7 +171,7 @@ vec3 fluid(vec3 P,vec3 N,vec3 V,float march){
   float th=.18+.34*fbm3(P.xz*1.3+vec2(uTime*.03,0.)+N.xz*.5)+.22*(P.y-LEVEL)*(1.-uT)+.1*N.y;
   vec3 film=texture(uFilmLut,vec2(nv,th)).rgb;
   vec3 f=mix(vec3(F),film*1.5+vec3(F)*.25,uFilm);
-  vec3 H=normalize(uSun+V); float nh=max(dot(N,H),0.); float a2=rough*rough;
+  vec3 H=normalize(uSun+V); float nh=max(dot(N,H),0.); float a2=.0004+min(turn*turn*.35,.12);
   float D=a2/(3.14159*sq(nh*nh*(a2-1.)+1.)); float spec=min(D*.25,90.)*max(dot(N,uSun),0.);
   vec3 c=refl*f;
   if(spec>.01){ // most of the surface never faces the sun closely enough to need its shadow
@@ -206,7 +207,7 @@ function gridGeometry(n: number) {
   return g;
 }
 
-export function createFerro({ renderer, twist, calm }: DemoContext): Demo {
+export function createFerro({ renderer, canvas, twist, calm }: DemoContext): Demo {
   const bag = new Bag();
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(27, 1, 0.1, 60);
@@ -376,7 +377,9 @@ export function createFerro({ renderer, twist, calm }: DemoContext): Demo {
     return { sat, r, a: rand() * 6.283, s: sat ? 0.024 + rand() ** 2 * 0.075 : 0.018 + rand() ** 3 * 0.11, w: 0.1 + rand() * 0.22, y: rand() * 2 - 1, k: 0.9 + rand() * 0.5 };
   });
   const dropMat = world(`in vec3 vP; in vec3 vN; out vec4 o; void main(){ vec3 V=normalize(cameraPosition-vP); o=vec4(fluid(vP,normalize(vN),V,0.),1.); }`, PASS_VERT, {}, { transparent: true, blending: THREE.NoBlending });
-  const dropMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 40, 28), dropMat, drops.length);
+  const LOOSE = 16;
+  const loose = Array.from({ length: LOOSE }, () => ({ p: new THREE.Vector3(), v: new THREE.Vector3(), s: 0, age: 0, down: false }));
+  const dropMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 40, 28), dropMat, drops.length + LOOSE);
   dropMesh.frustumCulled = false;
   dropMesh.layers.enable(1);
   scene.add(dropMesh);
@@ -416,11 +419,12 @@ export function createFerro({ renderer, twist, calm }: DemoContext): Demo {
   needle.instanceCount = FILINGS;
   const axis = new THREE.Vector3(0, 1, 0);
   const FILING_VERT = /* glsl */ `
-    precision highp float; in vec4 aSeat,aShell; uniform vec4 uSrc[${SOURCES}]; uniform vec3 uOrb,uAxis; uniform float uT,uTime,uField; out vec3 vP; out vec3 vN;
+    precision highp float; const float DISH=${DISH.toFixed(3)}; in vec4 aSeat,aShell; uniform vec4 uSrc[${SOURCES}]; uniform vec3 uOrb,uAxis; uniform float uT,uTime,uField; out vec3 vP; out vec3 vN;
     void main(){
       vec3 p=vec3(aSeat.x,.004+.007*fract(aSeat.z*37.),aSeat.y); vec2 g=vec2(0.); float B=1e-6,up=0.;
       for(int i=0;i<${SOURCES};i++){ vec4 s=uSrc[i]; if(s.w<=0.) continue; vec3 r=s.xyz-p; float d2=dot(r,r),k=s.w/(d2*sqrt(d2)); g+=normalize(r.xz)*k; up+=r.y/sqrt(d2)*k; B+=k; }
       float hold=smoothstep(.012,.085,B*uField); float th=atan(g.y,g.x),t0=aSeat.z*6.2832;
+      p.xz+=g/B*smoothstep(.03,.26,B*uField)*(.05+.17*fract(aSeat.z*17.))*(1.-uT); p.xz*=max(1.,(DISH+.115)/length(p.xz));
       vec2 q=mix(vec2(cos(2.*t0),sin(2.*t0)),vec2(cos(2.*th),sin(2.*th)),hold*.93); th=.5*atan(q.y,q.x); if(dot(vec2(cos(th),sin(th)),g)<0.) th+=3.14159265;
       vec3 d=normalize(vec3(cos(th),.05+hold*.75*up/B*fract(aSeat.z*91.),sin(th)));
       float len=.046*aSeat.w;
@@ -505,9 +509,10 @@ export function createFerro({ renderer, twist, calm }: DemoContext): Demo {
       vec3 V=normalize(cameraPosition-vP),N=normalize(vN); vec3 q=N*9.;
       float sm=smoothstep(.45,.75,fbm(q*.35+2.)); float scr=vnoise(vec3(q.x*2.,q.y*46.,q.z*2.))-.5;
       N=normalize(N+scr*.004*vec3(0.,1.,0.)); vec3 R=reflect(-V,N);
-      vec3 e=mix(textureLod(uLive,R,.3).rgb,textureLod(uLive,R,3.4).rgb,.10+.22*sm);
+      float turn=min(max(length(dFdx(N)),length(dFdy(N))),1.),lod=max(.3,log2(turn*300.+1e-4)); // the wire is thinner than a pixel
+      vec3 e=mix(textureLod(uLive,R,lod).rgb,textureLod(uLive,R,max(lod,3.4)).rgb,.10+.22*sm);
       float f=pow(1.-clamp(dot(N,V),0.,1.),5.); vec3 F=CHROME+(1.-CHROME)*f;
-      vec3 H=normalize(uSun+V); float nh=max(dot(N,H),0.); float a2=.0009; float D=a2/(3.14159*sq(nh*nh*(a2-1.)+1.));
+      vec3 H=normalize(uSun+V); float nh=max(dot(N,H),0.); float a2=.0009+min(turn*turn*.35,.12); float D=a2/(3.14159*sq(nh*nh*(a2-1.)+1.));
       o=vec4(e*F+uSunCol*F*min(D*.25,70.)*gobo(vP)*max(dot(N,uSun),0.),1.); }`,
     PASS_VERT,
     { uLive: { value: liveRT.texture } },
@@ -555,7 +560,10 @@ export function createFerro({ renderer, twist, calm }: DemoContext): Demo {
   magCaster.add(...rigCasters);
   const filingCaster = new THREE.Mesh(needle, depthOnly(FILING_VERT, { ...U, uAxis: { value: axis } }));
   filingCaster.frustumCulled = false;
-  casters.add(fluidCaster, magCaster, filingCaster);
+  const dropCaster = new THREE.InstancedMesh(dropMesh.geometry, depthOnly(PASS_VERT), drops.length + LOOSE);
+  dropCaster.instanceMatrix = dropMesh.instanceMatrix;
+  dropCaster.frustumCulled = false;
+  casters.add(fluidCaster, magCaster, filingCaster, dropCaster);
 
   // three keeps the buffer it refracts through until the page closes, so release it by hand.
   const refraction = renderer.transmissionResolutionScale;
@@ -747,11 +755,83 @@ export function createFerro({ renderer, twist, calm }: DemoContext): Demo {
   const orbHome = new THREE.Vector3();
   const orbDelta = new THREE.Vector3();
 
+  // Swing it hard enough and some of it comes off. What is thrown off the pool falls back in,
+  // or lands on the stone and dries. What is thrown off the urchin hangs there, and is pulled home.
+  const before = new THREE.Vector3();
+  const pull = new THREE.Vector3();
+  let rest = 0;
+  function shed(from: THREE.Vector3, v: THREE.Vector3, size: number) {
+    const d = loose.reduce((a, b) => (b.s === 0 || (a.s > 0 && b.age > a.age) ? b : a));
+    d.p.copy(from);
+    d.v.copy(v);
+    d.s = size;
+    d.age = 0;
+    d.down = false;
+    rest = 0.045;
+  }
+  function fling(dt: number) {
+    rest -= dt;
+    const T = U.uT.value as number;
+    const v = twisted ? orbVel : magV;
+    pull.copy(v).sub(before).divideScalar(Math.max(dt, 1e-3));
+    before.copy(v);
+    if (held && rest < 0 && (T === 0 || T === 1)) {
+      if (twisted && pull.length() > 26) {
+        // Left behind, on the side it is being pulled away from
+        const dir = pull.normalize().negate().add(at.set(rand() - 0.5, rand() - 0.5, rand() - 0.5).multiplyScalar(1.1)).normalize();
+        shed(at.copy(orbPos).addScaledVector(dir, 0.72), dir.clone().multiplyScalar(0.7 + 0.9 * rand()).addScaledVector(orbVel, 0.35), 0.034 + 0.062 * rand() ** 2);
+      } else if (!twisted && Math.hypot(magV.x, magV.z) > 3.6) {
+        const i = amp.reduce((a, h, k) => (h * (0.5 + rand()) > amp[a] ? k : a), 0);
+        if (amp[i] > 0.12) shed(at.set(px[i], LEVEL + amp[i] * 1.1, pz[i]), new THREE.Vector3(magV.x * 0.34 + rand() - 0.5, 1.5 + 1.3 * rand(), magV.z * 0.34 + rand() - 0.5), 0.024 + 0.034 * rand());
+      }
+    }
+    for (const d of loose) {
+      if (d.s === 0) continue;
+      d.age += dt;
+      if (T > 0.5) {
+        pull.copy(orbPos).sub(d.p);
+        const far = pull.length();
+        d.down = false;
+        d.v.addScaledVector(pull, (2.1 * dt) / Math.max(far, 0.4)).multiplyScalar(Math.exp(-dt * 0.55));
+        d.p.addScaledVector(d.v, dt);
+        if (far < 0.66 && d.age > 0.5) {
+          poke.copy(pull).negate().normalize();
+          pokeAmt = Math.max(pokeAmt, Math.min(0.6, d.s * 9));
+          d.s = 0;
+        }
+        continue;
+      }
+      if (d.down) {
+        d.s *= Math.exp(-dt * Math.max(0, d.age - 3) * 0.5);
+        if (d.s < 0.003) d.s = 0;
+        continue;
+      }
+      d.v.y -= 9.8 * dt;
+      d.p.addScaledVector(d.v, dt);
+      const r = Math.hypot(d.p.x, d.p.z);
+      // The wall of the dish is there to stop this sort of thing
+      if (d.p.y < 0.46 && Math.abs(r - DISH) < 0.09) {
+        const out = (d.v.x * d.p.x + d.v.z * d.p.z) / r;
+        d.v.x -= ((1.3 * out) / r) * d.p.x;
+        d.v.z -= ((1.3 * out) / r) * d.p.z;
+      }
+      if (r < DISH && d.p.y < LEVEL) {
+        ripple(d.p.x, d.p.z, 0.006 + d.s * 0.35);
+        d.s = 0;
+      } else if (d.p.y < 0.006) {
+        d.p.y = 0.004;
+        d.down = true;
+        d.age = 0;
+      }
+    }
+  }
+
   const m4 = new THREE.Matrix4();
   const quat = new THREE.Quaternion();
   const sc = new THREE.Vector3();
   const at = new THREE.Vector3();
   const up = new THREE.Vector3(0, 1, 0);
+  const TINY = new THREE.Vector3(1e-4, 1e-4, 1e-4);
 
   // Every cell of the surface, as a patch of the pool and as a patch of the sphere
   const cells = Array.from({ length: CELLS * CELLS }, (_, c) => {
@@ -835,8 +915,15 @@ export function createFerro({ renderer, twist, calm }: DemoContext): Demo {
       }
       dropMesh.setMatrixAt(i, m4.compose(at, quat.identity(), sc));
     });
+    loose.forEach((d, i) => {
+      const fast = Math.min(0.5, d.v.length() * 0.09);
+      const w = 0.16 * Math.exp(-d.age * 0.9) * Math.sin(d.age * 17 + i);
+      if (d.down) sc.set(d.s * 1.5, d.s * 0.5, d.s * 1.4), quat.identity();
+      else sc.set(1 - fast * 0.4 + w, 1 + fast - w, 1 - fast * 0.4 + w).multiplyScalar(d.s * smooth(0, 0.07, d.age)), quat.setFromUnitVectors(up, d.v.lengthSq() > 1e-6 ? at.copy(d.v).normalize() : up);
+      dropMesh.setMatrixAt(drops.length + i, m4.compose(d.p, quat, sc.max(TINY)));
+    });
     dropMesh.instanceMatrix.needsUpdate = true;
-    dropMesh.visible = T > 0.4;
+    dropMesh.visible = dropCaster.visible = T > 0.4 || loose.some((d) => d.s > 0);
   }
 
   let sunDirty = true;
@@ -856,6 +943,7 @@ export function createFerro({ renderer, twist, calm }: DemoContext): Demo {
     if (sunDirty) aimSun();
     const steps = Math.max(1, Math.ceil(dt / 0.0085));
     for (let i = 0; i < steps; i++) simulate(dt / steps, time);
+    fling(dt);
     morph.target = twisted ? 1 : 0;
     const T = clamp(morph.step(dt), 0, 1);
     U.uT.value = T > 0.995 ? 1 : T < 0.004 ? 0 : T;
@@ -927,7 +1015,15 @@ export function createFerro({ renderer, twist, calm }: DemoContext): Demo {
 
   const plane = new THREE.Plane();
   const hit = new THREE.Vector3();
+  /** What the pointer is over, if anything can be done about it. */
+  const over = (ray: THREE.Ray) => {
+    if (twisted) return ray.distanceToPoint(orbPos) < 1.05 ? 'grab' : '';
+    if (ray.distanceToPoint(magnet.position) < RIGS[rig].size * 1.3 + 0.1) return 'grab';
+    plane.setFromNormalAndCoplanarPoint(up, at.set(0, LEVEL, 0));
+    return ray.intersectPlane(plane, hit) && Math.hypot(hit.x, hit.z) < DISH ? 'touch' : '';
+  };
   function pointer(p: PointerInfo) {
+    if (p.type === 'move' && !held) canvas.dataset.cursor = over(p.ray);
     if (p.type === 'down') {
       const c = twisted ? orbPos : magnet.position;
       const near = p.ray.distanceToPoint(c);
@@ -1049,6 +1145,9 @@ export function createFerro({ renderer, twist, calm }: DemoContext): Demo {
     orbit: (dx, dy) => orbit.drag(dx, dy),
     zoom: (d) => orbit.zoom(d),
     resize: (a) => orbit.resize(a),
-    dispose: () => bag.dispose(),
+    dispose: () => {
+      delete canvas.dataset.cursor;
+      bag.dispose();
+    },
   };
 }

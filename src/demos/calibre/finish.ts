@@ -36,16 +36,18 @@ ${NOISE}
 ${SHADOW}
 varying vec3 vOX,vOY,vOZ;
 uniform float uDim; uniform samplerCube uNear; uniform vec3 uNearAt;
-vec3 gB=vec3(0.); float gSpread=0.; float gVis=1.; float gDark=1.;
+vec3 gB=vec3(0.); float gSpread=0.; float gVis=1.; float gDark=1.; float gTurn=0.;
 // Up there are the lamps, unless something is in the way. Level with the metal, or below it, there is mostly more metal.
 vec3 seen(vec3 V,vec3 N,float r){
   vec3 R=inverseTransformDirection(reflect(-V,N),viewMatrix); vec2 e=vWPos.xz;
   float w=smoothstep(.62,.16,R.y)*smoothstep(3.56,3.34,length(e)-max(0.,dot(normalize(e+1e-4),-R.xz))*.4);
   vec3 c=w<1.?getIBLRadiance(V,N,r)*mix(uDim,1.,gVis):vec3(0.); if(w<=0.) return c;
   vec3 o=vWPos-uNearAt; float b=dot(o,R); vec3 d=o+R*(sqrt(max(b*b-dot(o,o)+${(NEAR_R * NEAR_R).toFixed(2)},0.))-b);
-  return mix(c,textureLod(uNear,d,r*9.).rgb,w);
+  return mix(c,textureLod(uNear,d,max(r*9.,gTurn)).rgb,w);
 }
 vec3 brushed(vec3 V,vec3 N,float r){
+  // On a tight curve one pixel mirrors half the bench, so it gets the average of it
+  vec3 n=normalize(vNormal); gTurn=log2(max(length(dFdx(n)),length(dFdy(n)))*330.+1e-4);
   if(gSpread<.001) return seen(V,N,r);
   vec3 s=vec3(0.); float w=0.;
   for(int i=-3;i<=3;i++){ float x=float(i)*.3333; float k=exp(-x*x*2.4); s+=k*seen(V,normalize(N+gB*x*gSpread),r); w+=k; }

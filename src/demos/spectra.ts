@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { Air } from '../core/air';
 import { NOISE, SHADOW } from '../core/glsl';
-import { Bag, Pass, SkyBake, Spring, SunShadow, clamp, lerp, patchPhysical, type Uniforms } from '../core/gpu';
+import { Bag, Pass, SkyBake, Spring, SunShadow, clamp, lerp, patchPhysical, rng, type Uniforms } from '../core/gpu';
 import { Orbit } from '../core/orbit';
 import { defaultLook } from '../core/post';
 import { BLACK, GLASS, GRATING, MIRROR, STRIDE, Tracer, arc, cauchy, flat, wavelength, type Body } from '../core/rays';
@@ -14,6 +15,9 @@ import type { Demo, DemoContext, PointerInfo } from '../core/types';
  * white because its index does, and the lens puts white back together. The rays
  * are drawn into one overhead map of light. The haze, the reflections in the
  * bench, the card and the inside of the glass all read that same map.
+ *
+ * You can't see light go by, only what it lands on. So there is smoke in the room,
+ * which curls away from your hand, and dust that takes the colour of the ray it is in.
  */
 
 const AREA: P2 = [6.8, 4.0];
@@ -45,15 +49,16 @@ vec3 sky(vec3 d){
 
 /** The one map of light, and every way of looking at it. */
 const BENCH = /* glsl */ `
-uniform sampler2D uLight,uSmoke; uniform float uHaze,uClock,uSpeckle;
+uniform sampler2D uLight,uSmoke,uAir; uniform float uHaze,uClock,uSpeckle;
 const vec2 AREA=vec2(${AREA[0].toFixed(2)},${AREA[1].toFixed(2)});
 const float BY=${BEAM_Y.toFixed(3)}; const float BH=${BEAM_H.toFixed(3)};
 vec2 lmap(vec2 p){ return p/(2.*AREA)+.5; }
 float sheet(float y){ return smoothstep(BH+.035,BH-.035,abs(y-BY)); }
 vec3 lightAt(vec2 p,float lod){ return textureLod(uLight,lmap(p),lod).rgb; }
 float smoke(vec3 p){
-  vec2 a=textureLod(uSmoke,p.xz*.23+vec2(uClock*.0080,p.y*.45),1.).rg, b=textureLod(uSmoke,p.xz*.71+vec2(-uClock*.0130,uClock*.006+p.y*.9)+a*.10,1.).gb;
-  return .16+2.3*a.r*a.r+1.7*b.x*b.x*b.y; }
+  vec3 k=textureLod(uAir,lmap(p.xz),0.).xyz; vec2 q=p.xz+k.yz;
+  vec2 a=textureLod(uSmoke,q*.23+vec2(uClock*.0080,p.y*.45),1.).rg, b=textureLod(uSmoke,q*.71+vec2(-uClock*.0130,uClock*.006+p.y*.9)+a*.10,1.).gb;
+  return (.05+2.5*a.r*a.r*a.r+2.7*b.x*b.x*b.y*(.35+a.g))*mix(k.x,1.,.45); }
 // Haze lit by the beams along a ray
 vec3 beamRay(vec3 o,vec3 d,float tmax,float jit){
   float a=(BY-BH-.04-o.y)/d.y, b=(BY+BH+.04-o.y)/d.y; if(abs(d.y)<1e-4){ a=abs(o.y-BY)<BH+.04?0.:1e5; b=a+tmax; }
@@ -197,9 +202,9 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
   const camera = new THREE.PerspectiveCamera(27, 1, 0.1, 80);
   const orbit = new Orbit(camera, {
     target: new THREE.Vector3(0.12, 0.3, 0.2),
-    radius: 12.2,
+    radius: 11.9,
     yaw: 0.0,
-    pitch: 0.62,
+    pitch: 0.5,
     yawRange: 1.3,
     pitchRange: [0.2, 1.45],
     radiusRange: [4.2, 17],
@@ -233,6 +238,7 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
     p.render(renderer, smokeRT);
     p.dispose();
   }
+  const air = bag.add(new Air(renderer, [AREA[0], AREA[1]]));
   const uPulse = { value: new THREE.Vector4(0, 1.55, 0.07, 0) }; // clock, spacing, length, mix
   const ribbonGeo = new THREE.InstancedBufferGeometry();
   ribbonGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0]), 3));
@@ -280,6 +286,7 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
     uEnv: { value: null },
     uLight: { value: lightRT.texture },
     uSmoke: { value: smokeRT.texture },
+    uAir: air.uniforms.uAir,
     uHaze: { value: state.haze },
     uClock: { value: 0 },
     uSpeckle: { value: 0 },
@@ -528,6 +535,33 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
   haze.renderOrder = 10;
   scene.add(haze);
 
+  // Dust, which shows up only where there is light, and in that light's colour
+  const MOTES = 11000;
+  const moteGeo = new THREE.InstancedBufferGeometry();
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
+  moteGeo.setIndex([0, 1, 2, 0, 2, 3]);
+  const rand = rng(41);
+  moteGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(Float32Array.from({ length: MOTES * 4 }, () => rand()), 4));
+  moteGeo.instanceCount = MOTES;
+  const motes = new THREE.Mesh(
+    moteGeo,
+    raw(
+      /* glsl */ `precision highp float; precision highp sampler2D; ${BENCH} in vec4 aSeed; out vec2 q; out vec3 vL;
+      void main(){ q=position.xy; vec4 s=aSeed; float t=uClock; vec3 p=vec3((s.x-.5)*11.6,BY+(s.y-.5)*2.*(BH+.03),(s.z-.5)*7.2);
+        p+=.05*vec3(sin(t*(.21+.3*s.w)+s.y*40.),.55*sin(t*(.33+.2*s.x)+s.z*50.),sin(t*(.17+.3*s.z)+s.x*60.)); p.xz-=textureLod(uAir,lmap(p.xz),0.).yz;
+        // Flakes catch the light as they turn over
+        float turn=.06+.94*pow(abs(sin(t*(.5+1.7*s.w)+s.z*70.)),7.); vec3 L=textureLod(uLight,lmap(p.xz),.8).rgb*smoothstep(BH+.02,BH-.03,abs(p.y-BY))*turn; float m=max(L.r,max(L.g,L.b));
+        vec4 v=viewMatrix*vec4(p,1.); float z=-v.z,size=.0046+.0080*pow(fract(s.w*7.3),4.),r=max(size,z*.00062); vL=L*min(size*size/(r*r)*1.6,1.)*uHaze*(.15+.85*s.x*s.x)*330.;
+        if(m<.012){ gl_Position=vec4(2.,2.,2.,1.); return; } v.xy+=position.xy*r; gl_Position=projectionMatrix*v; }`,
+      /* glsl */ `precision highp float; in vec2 q; in vec3 vL; out vec4 o; void main(){ float m=max(vL.r,max(vL.g,vL.b)); o=vec4(vL*(min(m,34.)/max(m,1e-4))*smoothstep(1.,.35,length(q)),0.); }`,
+      {},
+      { transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor },
+    ),
+  );
+  motes.frustumCulled = false;
+  motes.renderOrder = 11;
+  scene.add(motes);
+
   bag.tree(scene);
   bag.tree(ribbonScene);
 
@@ -618,10 +652,10 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
     const c4 = along(r4, 2.0);
     const comb = { ...park, lamp: lampFor(r4), comb: spot(c4, r4.a), mirror: [1.45, -1.85, 98 * DEG] as Spot, card: [3.55, 0.45, r4.a + 0.95] as Spot, prism: [-3.7, -2.6, 0.7] as Spot, twin: [-1.5, -3.1, 1.2] as Spot, gate: [0.35, -3.5, 1.7] as Spot, lens: [4.5, -2.9, 0.6] as Spot };
     return [
-      { spots: split, frame: [0.12, 0.2, 12.2] },
-      { spots: rejoin, frame: [0.1, 0.15, 13.0] },
-      { spots: sieve, frame: [0.05, 0.1, 12.6] },
-      { spots: comb, frame: [0.1, 0.25, 12.2] },
+      { spots: split, frame: [0.08, 0.1, 11.9] },
+      { spots: rejoin, frame: [0.1, 0.05, 12.8] },
+      { spots: sieve, frame: [0.05, 0, 12.4] },
+      { spots: comb, frame: [0.1, 0.15, 12.0] },
     ];
   }
 
@@ -693,6 +727,39 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
   const hit = new THREE.Vector3();
   const off = new THREE.Vector2();
   let lastA = 0;
+  const palm = new THREE.Vector4(0, 0, 0, 0); // where the hand is over the bench, and how fast it is going
+  let palmAt = -1;
+
+  /** The hand moves air whether or not it is holding anything. */
+  function waft(p: PointerInfo) {
+    if (!onPlane(p, BEAM_Y)) return;
+    const now = performance.now();
+    const dt = (now - palmAt) / 1000;
+    if (palmAt > 0 && dt < 0.12 && dt > 0) {
+      const k = 1 - Math.exp(-dt * 30);
+      palm.z += (clamp((hit.x - palm.x) / dt, -7, 7) - palm.z) * k;
+      palm.w += (clamp((hit.z - palm.y) / dt, -7, 7) - palm.w) * k;
+    } else palm.z = palm.w = 0;
+    palm.x = hit.x;
+    palm.y = hit.z;
+    palmAt = now;
+  }
+
+  /** Two stands can't be in one place. Whatever is being carried goes first. */
+  const gaps = new Map<Optic, number>();
+  function shoulder(o: Optic, deep = 0) {
+    for (const n of optics) {
+      if (n === o || n === held) continue;
+      const dx = n.x.target - o.x.target;
+      const dz = n.z.target - o.z.target;
+      const d = Math.hypot(dx, dz) || 1e-3;
+      const least = o === held ? (gaps.get(n) ?? 0) : (o.ring + n.ring) * 0.98;
+      if (d >= least) continue;
+      n.x.target = clamp(n.x.target + (dx / d) * (least - d), -5.6, 5.6);
+      n.z.target = clamp(n.z.target + (dz / d) * (least - d), -3.7, 3.3);
+      if (deep < 2) shoulder(n, deep + 1);
+    }
+  }
 
   const onPlane = (p: PointerInfo, y: number) => {
     plane.constant = -y;
@@ -727,10 +794,13 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
   }
 
   function pointer(p: PointerInfo) {
+    if (p.type === 'move') waft(p);
     if (p.type === 'down') {
       const f = find(p);
       if (!f) return false;
       [held, turning] = f;
+      // Some setups stand them closer than their rings. That is as close as they get.
+      for (const o of optics) gaps.set(o, Math.min((held.ring + o.ring) * 1.02, Math.hypot(o.x.x - held.x.x, o.z.x - held.z.x)));
       hover = held;
       hoverRing = turning;
       if (!onPlane(p, turning ? 0.14 : 0.3)) return false;
@@ -758,6 +828,7 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
     } else {
       held.x.target = clamp(hit.x + off.x, -5.4, 5.4);
       held.z.target = clamp(hit.z + off.y, -3.5, 3.1);
+      shoulder(held);
     }
     return true;
   }
@@ -815,6 +886,14 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
     }
     dirty = false;
 
+    const still = Math.exp(-(performance.now() - palmAt) / 90);
+    const speed = Math.hypot(palm.z, palm.w) * still;
+    if (speed > 0.05) air.push(palm.x, palm.y, palm.z * still, palm.w * still, 0.34, Math.min(speed, 5) * 0.55);
+    for (const o of optics) {
+      const v = Math.hypot(o.x.v, o.z.v);
+      if (v > 0.08) air.push(o.x.x, o.z.x, o.x.v, o.z.v, o.wide * 1.1, Math.min(v, 5) * 0.12);
+    }
+    air.step(calm && speed < 0.05 ? 0 : dt);
     U.uClock.value = calm ? 0 : time;
     U.uHaze.value = state.haze * 1.25;
     U.uSpeckle.value += ((state.lamp === 1 ? 1 : 0) - U.uSpeckle.value) * (1 - Math.exp(-dt * 6));

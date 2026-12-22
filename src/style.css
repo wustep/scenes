@@ -117,6 +117,7 @@ button {
   top: var(--edge);
   left: 50%;
   transform: translateX(-50%);
+  border-radius: 999px;
 }
 
 .switcher button {
@@ -234,10 +235,10 @@ button {
 .dial-light {
   position: absolute;
   left: 50%;
-  top: 9px;
-  width: 9px;
-  height: 9px;
-  margin-left: -4.5px;
+  top: 8px;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
   border-radius: 50%;
   background: color-mix(in srgb, var(--accent) 45%, #fff);
   box-shadow: 0 0 10px 2px var(--accent);
@@ -650,11 +651,9 @@ button {
   line-height: 1.5;
 }
 
-/* Narrower than the full deck: let the controls wrap, then shrink the switcher */
-
 /* Below the width of the longest deck: the wheel takes a row of its own, the rest share one */
 
-@media (max-width: 800px) {
+@media (max-width: 860px) {
   .deck {
     flex-wrap: wrap;
     justify-content: center;
@@ -680,6 +679,10 @@ button {
   .dial {
     width: 58px;
     height: 58px;
+  }
+
+  .dial-read {
+    font-size: 10px;
   }
 
   .pad {
@@ -708,13 +711,20 @@ button {
   }
 }
 
-@media (max-width: 560px) {
+/* A phone: the names no longer fit, so they scroll */
+
+@media (max-width: 640px) {
   .switcher {
     left: 12px;
     right: 12px;
     transform: none;
+  }
+
+  .track {
     overflow-x: auto;
     scrollbar-width: none;
+    mask: linear-gradient(90deg, transparent, #000 var(--l), #000 calc(100% - var(--r)), transparent);
+    -webkit-mask: linear-gradient(90deg, transparent, #000 var(--l), #000 calc(100% - var(--r)), transparent);
   }
 
   .switcher button {

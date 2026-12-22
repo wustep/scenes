@@ -16,6 +16,9 @@ import { FINISH, METAL_PARS, PLATINGS, SPILL, STUDIO, WIPE, type MetalOptions } 
  * escapement, or with a flying tourbillon: the same parts at half the size, riding
  * in a cage that the fourth wheel carries round once a minute.
  *
+ * Put a hand on any wheel and the watch stops, as a watch does. Carry the balance off
+ * to one side, let it go, and it swings from there.
+ *
  * Metal reflects metal. A small cube map in the middle of the movement is redrawn
  * one face per frame, and everything that is not facing the lamps looks into it.
  */
@@ -45,9 +48,17 @@ interface Part {
   home: THREE.Vector3;
   out: THREE.Vector3;
   tilt: THREE.Vector3;
+  /** Its turn: 0 is first off the bench, 1 is the last screw. */
+  order: number;
   delay: number;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
+  /** Where the bulk of it is, and how far it reaches. */
+  mid: THREE.Vector3;
+  size: number;
+  /** How far it has been spun while it floats, and how fast it is still going. */
+  roll: number;
+  rolling: number;
   mix: number;
   spin?: () => number;
   /** Radians of balance phase per radian of finger, for scrubbing the train. */
@@ -59,7 +70,7 @@ interface Part {
   rides?: boolean;
 }
 
-export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
+export function createCalibre({ renderer, canvas, twist, calm }: DemoContext): Demo {
   const bag = new Bag();
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(25, 1, 0.1, 80);
@@ -166,15 +177,19 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   const ruby = patchPhysical(new THREE.MeshPhysicalMaterial({ color: 0x1a0004, metalness: 0, roughness: 0.04, ior: 1.76 }), {
     key: 'calibre-ruby',
     uniforms: U,
-    vertexPars: 'varying vec3 vOX,vOY,vOZ;',
-    vertex: FRAME,
-    pars: METAL_PARS,
+    vertexPars: 'varying vec3 vOX,vOY,vOZ; attribute vec3 aJ; varying vec3 vJ;',
+    vertex: `${FRAME} vJ=aJ;`,
+    pars: `${METAL_PARS} varying vec3 vJ; uniform vec3 uSun;`,
     surface: 'gVis=sunShadow(vWPos,vec3(0.,1.,0.));',
     sun: 'gVis',
-    final: `vec3 Vw=normalize(cameraPosition-vWPos); vec3 Nw=inverseTransformDirection(normal,viewMatrix); vec3 T=refract(-Vw,Nw,1./1.76);
-      float f=vnoise(vOPos*5.)-.5; vec3 B=reflect(T,normalize(vec3(f*.35,1.,-f*.3))); vec3 q=textureLod(envMap,B,2.2).rgb+textureLod(envMap,normalize(B+vec3(.3,.2,-.3)),3.).rgb*.6;
-      float path=1.3+1.9*(1.-abs(Nw.y))+f*.8; vec3 tint=exp(-vec3(.42,4.2,2.9)*path);
-      outgoingLight+=(q*.62+vec3(.16)*gVis+.02)*tint*mix(.45,1.,gVis);`,
+    radiance: 'getIBLRadiance(geometryViewDir,geometryNormal,material.roughness)*(vJ.y<.02?.42:.8)', // the setting stands round it
+    // Follow the ray in through the face, off the wall of the setting, and down to the seat. In units of the jewel's own radius.
+    final: `mat3 O=mat3(vOX,vOY,vOZ); vec3 T=refract(-geometryViewDir,normal,1./1.76)*O,s=(mat3(viewMatrix)*uSun)*O,p=vJ;
+      float a=max(dot(T.xz,T.xz),1e-4),b=dot(p.xz,T.xz),w=(-b+sqrt(max(b*b+a*(1.-min(dot(p.xz,p.xz),1.)),0.)))/a,d=max(p.y+.62,.05)/max(-T.y,.08),path=min(w,d); vec3 e=p+T*path; float side=step(w,d);
+      vec2 r=normalize(e.xz+1e-4); vec3 B=side>.5?reflect(T,vec3(-r.x,0.,-r.y)):reflect(T,vec3(0.,1.,0.)); path+=mix(.35,max(e.y+.62,0.)/max(-T.y,.2),side); vec3 q=textureLod(envMap,inverseTransformDirection(O*normalize(B*vec3(1.,-1.,1.)+vec3(0.,.35,0.)),viewMatrix),2.5).rgb;
+      // The lamp goes in one side and gathers against the other
+      float far=dot(r,-normalize(s.xz+1e-4)),glow=pow(max(far*.5+.5,0.),5.)*smoothstep(.25,.95,length(e.xz)); float facet=.82+.36*vnoise(vec2(atan(r.y,r.x)*3.2,e.y*4.));
+      outgoingLight+=((q*.75+.06)*facet+vec3(1.,.9,.8)*(2.2*glow+.11)*gVis)*exp(-vec3(.22,3.7,2.5)*path)*mix(.4,1.,gVis);`,
   });
 
   // ---- Parts ------------------------------------------------------------
@@ -208,13 +223,22 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
       home,
       out: new THREE.Vector3(out[0], out[1], out[2]),
       tilt: new THREE.Vector3(rand() - 0.5, (rand() - 0.5) * 0.5, rand() - 0.5).multiplyScalar(0.3),
+      order: 0,
       delay: rand() * 0.22,
       pos: new THREE.Vector3(),
       vel: new THREE.Vector3(),
+      mid: new THREE.Vector3(),
+      size: 0,
+      roll: 0,
+      rolling: 0,
       mix: twist ? 1 : 0,
       ratio,
       name,
     };
+    const box = new THREE.Box3().setFromObject(node);
+    const reach = box.getSize(p.mid).x + p.mid.z;
+    p.size = Math.min(5, reach * 0.22);
+    box.getCenter(p.mid);
     node.position.copy(home);
     node.userData.part = p;
     movement.add(node);
@@ -223,7 +247,7 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   };
   const strip = (g: THREE.BufferGeometry) => {
     const o = g.index ? g.toNonIndexed() : g;
-    for (const k of Object.keys(o.attributes)) if (k !== 'position' && k !== 'normal') o.deleteAttribute(k);
+    for (const k of Object.keys(o.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'aJ') o.deleteAttribute(k);
     return o;
   };
   const move = (g: THREE.BufferGeometry, x: number, y: number, z: number) => g.translate(x, y, -z);
@@ -233,9 +257,18 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     return p;
   };
 
-  const jewel = (r: number, y: number) => turn([[r, y - 0.3], [r, y], [r * 0.86, y + 0.1], [r * 0.5, y - 0.03], [r * 0.3, y - 0.09], [r * 0.16, y - 0.1], [r * 0.16, y - 0.3]], 56, 0.6);
+  // A polished land, and a bowl in the middle to hold the oil
+  const bowl = Array.from({ length: 9 }, (_, i): P2 => [lerp(0.66, 0.17, i / 8), 0.1 - 0.3 * Math.sqrt(1 - ((8 - i) / 8) ** 2)]);
+  const jewel = (r: number, y: number) => {
+    const g = turn([[r, y - 0.3], [r, y - 0.02], [r * 0.95, y + r * 0.06], [r * 0.84, y + r * 0.1], [r * 0.7, y + r * 0.11], ...bowl.map(([x, h]): P2 => [r * x, y + r * h]), [r * 0.17, y - 0.3]], 56, 0.6);
+    const at = g.attributes.position;
+    g.setAttribute('aJ', new THREE.BufferAttribute(Float32Array.from({ length: at.count * 3 }, (_, i) => (at.array[i] - (i % 3 === 1 ? y : 0)) / r), 3));
+    return g;
+  };
   const chaton = (r: number, y: number) => turn([[r * 1.45, y - 0.3], [r * 1.45, y + 0.03], [r * 1.38, y + 0.09], [r * 1.12, y + 0.09], [r, y + 0.01], [r, y - 0.3]], 64, 0.75);
   const pivot = (r: number, y0: number, y1: number) => turn([[r, y0], [r, y1 - r * 0.6], [r * 0.7, y1 - r * 0.15], [0, y1]], 24, 0.4);
+  /** Holes for the jewels to sit in, wide enough for the gold round them to hide the edge. */
+  const drill = (pts: [P2, number][]) => pts.map(([p, r]) => circle(p[0], p[1], r * 1.22));
   const setting = (pts: [P2, number][], y: number) => ({
     ruby: pts.map(([p, r]) => move(jewel(r, y), p[0], 0, p[1])),
     gold: pts.map(([p, r]) => move(chaton(r, y), p[0], 0, p[1])),
@@ -277,10 +310,11 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
 
   // Main plate: a lower disc and an upper one with recesses milled through it
   const recess = cut(circle(0, 0, 15.2), circle(BALANCE[0], BALANCE[1], 5.0), circle(BARREL[0], BARREL[1], 7.0), union(1.2, circle(ESCAPE[0], ESCAPE[1], 2.5), bar(...ESCAPE, ...PALLET, 1.6)), circle(-10.8, 7.2, 1.0));
-  const plateJewels = setting([[BALANCE, 0.85], [ESCAPE, 0.6], [PALLET, 0.55]], -0.72);
+  const seats: [P2, number][] = [[BALANCE, 0.85], [ESCAPE, 0.6], [PALLET, 0.55]];
+  const plateJewels = setting(seats, -0.72);
   const pillars: P2[] = [[12.4, 1.6], [-2.2, 11.6], [12.2, -4.6], [-6.8, 9.2], [9.4, -9.2], [-2.6, -12.6], [-12.0, 2.4]];
   add('plate', [0, 0], 0, [0, 1.2, 0], [
-    [extrude([ringPoints(15.2, 220)], -1.9, -0.8, 0.1), mats.plate],
+    [extrude([ringPoints(15.2, 220), ...seats.map(([p, r]) => ringPoints(r * 1.22, 48, p[0], p[1], true))], -1.9, -0.8, 0.1), mats.plate],
     [extrude(trace(recess, 16, 0.2, 0.2), -0.82, 0, 0.13), mats.plate],
     [pillars.map((p) => move(turn([[1.2, 0], [1.2, 0.35], [1.08, 0.5], [0.86, 0.62], [0.86, 3.9], [1.08, 4.02], [1.2, 4.17], [1.2, 4.5], [0, 4.5]], 48, 0.7), p[0], 0, p[1])), mats.steel],
     [plateJewels.ruby, ruby],
@@ -379,7 +413,10 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   const forkShape = cut(union(0.35, circle(0, 0, 0.42), bar(0, 0, ...arm(1), 0.3, 0.2), bar(0, 0, ...arm(-1), 0.3, 0.2), bar(0, 0, 2.55, 0, 0.26, 0.17), bar(2.55, 0, 3.0, 0.3, 0.17, 0.09), bar(2.55, 0, 3.0, -0.3, 0.17, 0.09)), circle(0, 0, 0.12));
   const stones = () => [1, -1].map((s) => {
     const a = arm(s);
-    return new THREE.BoxGeometry(0.62, 0.3, 0.24).rotateY(toEscape + s * 0.35).translate(a[0] + Math.cos(toEscape) * 0.18, 1.24, -(a[1] + Math.sin(toEscape) * 0.18));
+    const g = new THREE.BoxGeometry(0.62, 0.3, 0.24);
+    const at = g.attributes.position;
+    g.setAttribute('aJ', new THREE.BufferAttribute(Float32Array.from({ length: at.count * 3 }, (_, i) => [at.getX((i / 3) | 0) * 2.2, at.getY((i / 3) | 0) * 1.6 - 0.24, at.getZ((i / 3) | 0) * 4][i % 3]), 3));
+    return g.rotateY(toEscape + s * 0.35).translate(a[0] + Math.cos(toEscape) * 0.18, 1.24, -(a[1] + Math.sin(toEscape) * 0.18));
   });
   const fork = () => extrude(trace(forkShape, 4, 0.05, 0.06), 1.1, 1.38, 0.05);
   only(add('pallet fork', PALLET, 0, [-2.0, 4.0, 5.0], [[[fork(), pivot(0.12, -0.7, 2.2)], mats.steel], [stones(), ruby]]), LEVER).spin = () => forkAngle + ang.fork;
@@ -391,13 +428,15 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     const a = ((i + 0.5) / 18) * 6.2831853;
     timing.push(turn([[0.1, 0], [0.1, 0.1], [0.2, 0.1], [0.2, 0.34], [0.16, 0.4], [0, 0.4]], 20, 0.7).rotateZ(-Math.PI / 2).translate(4.2, 3.26, 0).rotateY(a));
   }
-  const balance = (top: P2[]): [THREE.BufferGeometry | THREE.BufferGeometry[], THREE.Material][] => [
+  const balance = (top: P2[], k: number): [THREE.BufferGeometry | THREE.BufferGeometry[], THREE.Material][] => [
     [[rim, ...timing], mats.goldPolish],
     [[turn([[0.62, 1.5], [0.62, 1.72], [0.3, 1.74], [0.3, 2.9], [0.72, 2.92], [0.72, 3.62], [0.32, 3.7], ...top], 40, 0.7), pivot(0.12, -0.8, 1.5)], mats.steel],
-    [new THREE.CylinderGeometry(0.09, 0.09, 0.5, 16).translate(0.44, 1.35, 0), ruby],
+    [new THREE.CylinderGeometry(0.075 * k, 0.075 * k, 0.5, 16).translate(0.56 * k, 1.35, 0), ruby],
   ];
-  only(add('balance', BALANCE, 0, [-3.0, 8.4, 2.6], balance([[0.26, 4.4], [0.1, 4.5], [0.09, 5.5], [0, 5.5]]), -1), LEVER).spin = () => ang.balance;
-  only(add('balance', BALANCE, 0, [-3.0, 9.0, 2.6], balance([[0.26, 4.1], [0.1, 4.2], [0.09, 4.42], [0, 4.42]]), -1), TOURBILLON).spin = () => ang.balance + ang.cage;
+  // At rest the impulse jewel sits in the fork
+  const inBeat = between(BALANCE, PALLET);
+  only(add('balance', BALANCE, 0, [-3.0, 8.4, 2.6], balance([[0.26, 4.4], [0.1, 4.5], [0.09, 5.5], [0, 5.5]], 1), -1), LEVER).spin = () => ang.balance + inBeat;
+  only(add('balance', BALANCE, 0, [-3.0, 9.0, 2.6], balance([[0.26, 4.1], [0.1, 4.2], [0.09, 4.42], [0, 4.42]], 0.5), -1), TOURBILLON).spin = () => ang.balance + inBeat + ang.cage;
 
   // Hairspring: breathes with the balance, and stretches into a cone when time stops
   const uCoil = { value: new THREE.Vector2() };
@@ -434,8 +473,9 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     return move(new THREE.BoxGeometry(long ? 0.62 : 0.36, 0.02, long ? 0.12 : 0.055).translate(long ? 6.1 : 6.23, 0.17, 0).rotateY((i / 60) * Math.PI * 2), BALANCE[0], 0, BALANCE[1]);
   });
   only(add('seconds track', [0, 0], 0, [-1.6, 3.0, 1.6], [[extrude(trace(track, 16, 0.14, 0.14), 0.01, 0.17, 0.05), mats.silver], [ticks, mats.ink]]), TOURBILLON);
-  const cageCock = union(0.6, circle(E[0], E[1], 0.52), circle(F[0], F[1], 0.44), bar(...E, ...F, 0.3), bar(...E, ...polarP(4.85, Math.atan2(E[1], E[0])), 0.4, 0.3));
-  const cageJewels = setting([[E, 0.32], [F, 0.27]], 1.9);
+  const cageSeats: [P2, number][] = [[E, 0.32], [F, 0.27]];
+  const cageCock = cut(union(0.6, circle(E[0], E[1], 0.52), circle(F[0], F[1], 0.44), bar(...E, ...F, 0.3), bar(...E, ...polarP(4.85, Math.atan2(E[1], E[0])), 0.4, 0.3)), ...drill(cageSeats));
+  const cageJewels = setting(cageSeats, 1.9);
   only(
     add('cage base', BALANCE, 0, [-3.2, 4.4, 2.8], [
       [extrude([gear(112, CAGE_R), ...crossings(3, 4.72, 1.0, 0.24, posts[0], 0.5)], 2.0, 2.3, 0.05), mats.gold],
@@ -451,13 +491,13 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   only(add('cage fork', onCage(F), 0, [-3.6, 6.4, 4.6], [[[small(fork()), pivot(0.06, 0.6, 1.75)], mats.steel], [stones().map(small), ruby]]), TOURBILLON, true).spin = () => forkAngle + ang.fork + ang.cage;
   const arms = posts.map((a) => union(0.3, bar(0, 0, ...polarP(2.5, a + 0.5), 0.42, 0.25), bar(...polarP(2.5, a + 0.5), ...polarP(4.96, a), 0.25, 0.22), circle(...polarP(4.96, a), 0.4)));
   const cageTop = setting([[[0, 0], 0.46]], 4.5);
-  only(add('cage bridge', BALANCE, 0, [-3.2, 14.4, 2.6], [[extrude(trace(union(0.5, circle(0, 0, 0.98), ...arms), 6, 0.08, 0.08), 4.24, 4.46, 0.075), mats.steel], [cageTop.ruby, ruby], [cageTop.gold, mats.goldPolish]], 4), TOURBILLON, true).spin = () => ang.cage;
+  only(add('cage bridge', BALANCE, 0, [-3.2, 14.4, 2.6], [[extrude(trace(cut(union(0.5, circle(0, 0, 0.98), ...arms), ...drill([[[0, 0], 0.46]])), 6, 0.08, 0.08), 4.24, 4.46, 0.075), mats.steel], [cageTop.ruby, ruby], [cageTop.gold, mats.goldPolish]], 4), TOURBILLON, true).spin = () => ang.cage;
   posts.forEach((a) => only(screw(onCage(polarP(4.96, a)), 4.46, 0.27, 16.6, mats.blued, 1.4), TOURBILLON, true));
 
   // Bridges
   const bridge = (name: string, shape: ReturnType<typeof union>, jewels: [P2, number][], out: [number, number, number], y0 = 4.5, y1 = 5.5, extra: [THREE.BufferGeometry[], THREE.Material][] = []) => {
     const j = setting(jewels, y1);
-    return add(name, [0, 0], 0, out, [[extrude(trace(shape, 16, 0.18, 0.17), y0, y1, 0.17), mats.bridge], [j.ruby, ruby], [j.gold, mats.goldPolish], [j.pins, mats.steel], ...extra]);
+    return add(name, [0, 0], 0, out, [[extrude(trace(cut(shape, ...drill(jewels)), 16, 0.18, 0.17), y0, y1, 0.17), mats.bridge], [j.ruby, ruby], [j.gold, mats.goldPolish], [j.pins, mats.steel], ...extra]);
   };
   const seat = (p: P2, r: number) => circle(p[0], p[1], r);
   const barrelBridge = cut(
@@ -646,9 +686,40 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   let ratchetV = 0;
   let burst = twist ? 1 : 0;
   let drift = 0;
+  let inHand = false; // somebody has hold of the balance
+  let carried = 0; // and has taken it this far round
+  let carriedTo = 0;
+  let carriedV = 0;
+  const FULL = 5.8; // as far as a balance goes before the jewel comes round and knocks on the wrong side of the fork
+
+  /** Held, the balance goes where the finger does, and still lets a tooth go each time it passes the middle. */
+  function carry(dt: number, w: number) {
+    const holding = !twisted && grabbed?.name === 'balance';
+    if (holding && !inHand) carried = carriedTo = ang.balance;
+    if (holding || inHand) {
+      const side = carried < 0 ? -1 : 1;
+      let beat = Math.floor(phase / Math.PI);
+      if ((beat % 2 === 0 ? 1 : -1) !== side) beat += 1;
+      if (holding) {
+        carriedV = (carriedTo - carried) * 24;
+        carried += carriedV * Math.min(dt, 0.03);
+        const a = Math.asin(Math.min(1, Math.abs(carried) / (0.62 * FULL)));
+        amp = FULL;
+        phase = Math.PI * beat + (carriedV * side > 0 ? a : Math.PI - a);
+      } else {
+        amp = Math.min(FULL, Math.hypot(carried, carriedV / w) / 0.62);
+        phase = Math.PI * beat + Math.atan2(Math.abs(carried), (side * carriedV) / w);
+      }
+    }
+    inHand = holding;
+  }
 
   function mechanism(dt: number) {
     const w = 2 * Math.PI * 1.25;
+    carry(dt, w);
+    // A hand on the train stops the watch
+    const braked = !twisted && !!grabbed && grabbed.ratio !== 0;
+    const go = braked ? 0 : 1;
     const target = twisted ? 0 : 1;
     flow += (target - flow) * (1 - Math.exp(-dt * (twisted ? 7 : 2.2)));
     if (Math.abs(flow - target) < 0.001) flow = target;
@@ -663,17 +734,17 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
       state.reserve = Math.min(1, state.reserve + dt * 0.42);
     }
     const run = smooth(0.14, 0.7, amp);
-    state.reserve = Math.max(0, state.reserve - (dt * Math.abs(state.rate) * flow * run) / 900);
-    amp += (state.amplitude * Math.sqrt(smooth(0, 0.3, state.reserve)) * lerp(0.82, 1.02, state.reserve) - amp) * (1 - Math.exp(-dt * 0.8));
-    phase += (w * state.rate * (1 + state.regulate * 0.12) * flow * run + scrub) * dt;
-    scrub *= Math.exp(-dt * 3.2);
+    state.reserve = Math.max(0, state.reserve - (dt * Math.abs(state.rate) * flow * run * go) / 900);
+    if (!inHand) amp += (state.amplitude * Math.sqrt(smooth(0, 0.3, state.reserve)) * lerp(0.82, 1.02, state.reserve) - amp) * (1 - Math.exp(-dt * 0.8));
+    phase += (w * state.rate * (1 + state.regulate * 0.12) * flow * run * go + scrub) * dt;
+    scrub *= Math.exp(-dt * (braked ? 16 : 3.2));
     ang.balance = Math.sin(phase) * amp * 0.62;
-    // One tooth passes each time the balance swings through the middle
-    const beats = phase / Math.PI;
-    const n = Math.floor(beats + 0.5);
-    const f = beats + 0.5 - n;
+    // The jewel knocks the fork across as it goes through the middle, and that lets one tooth past
+    const beats = phase / Math.PI + 0.05;
+    const n = Math.floor(beats);
+    const f = beats - n;
     const step = n + smooth(0, 0.16, f) - 1 + 0.06 * Math.sin(clamp(f / 0.3) * 9) * Math.exp(-f * 16);
-    ang.fork = 0.13 * (n % 2 === 0 ? 1 : -1) * (2 * smooth(0, 0.1, f) - 1);
+    ang.fork = 0.13 * (n % 2 === 0 ? -1 : 1) * (2 * smooth(0, 0.1, f) - 1);
     const turned = (step * Math.PI) / 15 - ang.escape;
     ang.escape += turned;
     // A cage goes round once a minute, so the wheels behind it have to hurry
@@ -697,19 +768,39 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   // With time stopped, the wheel that ran it walks the parts home or further out
   const reach = () => clamp((state.rate + 2) / 3, 0, 1.4);
 
+  /** Seconds from the first screw to the last wheel, and how long each of them takes. */
+  const TAKES = 1.75;
+  const EACH = 0.95;
+  let clock = twist ? TAKES : 0;
+
+  /** Carry one part through the others and they make way. */
+  function jostle(p: Part, h: number) {
+    if (!grabbed || grabbed === p || p.mix < 0.6 || p.name === 'case') return;
+    away.copy(p.mid).add(p.node.position).sub(grabbed.node.position).sub(grabbed.mid);
+    away.y *= 1.9; // they are mostly flat
+    const d = away.length();
+    const near = (p.size + grabbed.size) * 0.72;
+    if (d > near || d < 1e-3) return;
+    const push = 1 - d / near;
+    away.multiplyScalar(1 / d);
+    p.vel.addScaledVector(away, push * 210 * h);
+    p.rolling += (away.x * grabbed.vel.z - away.z * grabbed.vel.x) * push * h * 1.4;
+  }
+  const away = new THREE.Vector3();
+
   function choreography(dt: number, time: number) {
     burst += ((twisted ? 1 : 0) - burst) * (1 - Math.exp(-dt * 2.4));
     if (Math.abs(burst - (twisted ? 1 : 0)) < 0.0006) burst = twisted ? 1 : 0;
+    clock = clamp(clock + (twisted ? dt : -dt), 0, TAKES);
     drift = time;
     const steps = Math.max(1, Math.ceil(dt / 0.01));
     const h = dt / steps;
     for (const p of parts) {
-      const want = twisted ? 1 : 0;
-      const lead = twisted ? smooth(p.delay, 1, burst * 1.2) : 1 - smooth(0.22 - p.delay, 1, (1 - burst) * 1.25);
-      const m = clamp(lead);
-      p.mix += (m - p.mix) * (1 - Math.exp(-dt * 6));
-      if (Math.abs(p.mix - want) < 0.0008) p.mix = want;
-      const s = p.mix;
+      // Top down to take it apart, bottom up to put it back, and the screws go in last
+      const s = smooth(0, 1, (clock - (1 - p.order) * (TAKES - EACH)) / EACH);
+      p.mix = s;
+      p.rolling *= Math.exp(-dt * 0.9);
+      p.roll = (p.roll + p.rolling * dt) * (twisted ? 1 : s);
       goal.copy(p.out).multiplyScalar(s * state.spread * reach());
       const shown = p.only === undefined ? 1 : shows[p.only];
       p.node.visible = shown > 0.01;
@@ -721,6 +812,7 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
         // p.pos is how far a hand has carried the part from where it wants to be
         if (grabbed === p) p.vel.addScaledVector(dv.copy(hand).sub(p.pos), 130 * h).multiplyScalar(Math.exp(-17 * h));
         else p.vel.addScaledVector(p.pos, -(twisted ? 5 : 60) * h).multiplyScalar(Math.exp(-(twisted ? 1.6 : 12) * h));
+        if (twisted) jostle(p, h);
         p.pos.addScaledVector(p.vel, h);
       }
       p.node.position.copy(p.home);
@@ -732,9 +824,9 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
       }
       p.node.position.add(goal).add(p.pos);
       const wob = calm ? 0 : Math.sin(drift * 0.3 + p.delay * 40) * 0.05;
-      const spin = p.spin ? p.spin() : p.name === 'screw' ? (p.node.userData.turn ??= p.node.rotation.y) + s * 9 + (p.rides ? ang.cage : 0) : 0;
+      const spin = p.spin ? p.spin() : p.name === 'screw' ? (p.node.userData.turn ??= p.node.rotation.y) + s * 17 + (p.rides ? ang.cage : 0) : 0;
       const roll = p.name === 'crown' ? -ang.ratchet * 1.5 : 0;
-      euler.set((p.tilt.x + wob) * s + p.vel.z * 0.012 + roll, spin, (p.tilt.z - wob) * s - p.vel.x * 0.012, 'XZY');
+      euler.set((p.tilt.x + wob) * s + p.vel.z * 0.012 + roll, spin + p.roll, (p.tilt.z - wob) * s - p.vel.x * 0.012, 'XZY');
       p.node.setRotationFromEuler(euler);
     }
     cockScrew.home.y = lerp(4.5, 5.5, shows[LEVER]);
@@ -742,6 +834,8 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   }
   const dv = new THREE.Vector3();
 
+  const highest = Math.max(...parts.map((p) => p.out.y + p.home.y * 0.2));
+  parts.forEach((p) => (p.order = clamp((p.out.y + p.home.y * 0.2) / highest) * 0.94 + p.delay * 0.27));
   const named = (n: string) => parts.find((p) => p.name === n && (p.only === undefined || p.only === state.escapement))!;
   const hairPart = named('hairspring');
 
@@ -844,6 +938,7 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   const hit = new THREE.Vector3();
   const from = new THREE.Vector3();
   let lastA = 0;
+  let over = 0;
   const partAt = (p: PointerInfo) => {
     caster.ray.copy(p.ray);
     const shown = parts.flatMap((q) => (q.node.visible ? q.node.children.filter((c) => c.visible) : []));
@@ -867,28 +962,40 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     state.reserve = Math.min(1, state.reserve + Math.abs(turned) * 0.05);
   };
 
+  /** What a finger here would take hold of. Leaves the point it touched in `hit`. */
+  function under(p: PointerInfo) {
+    let part = partAt(p);
+    if (twisted) return part;
+    // The cage and the hairspring sit right on top of the balance, so a hand on them is a hand on it
+    if (part && ((part.rides && !part.ratio) || part.name === 'hairspring' || part.name === 'fixed wheel')) part = named('balance');
+    else if (part?.name === 'screw' && Math.hypot(part.home.x - BARREL[0], part.home.z + BARREL[1]) < 1) part = named('ratchet wheel');
+    if (part && part.name !== 'plate' && part.name !== 'case') return part;
+    // Wheels are mostly air. Anywhere inside the rim counts.
+    plane.setFromNormalAndCoplanarPoint(dv.set(0, 1, 0), from.set(0, 3.2 * MM, 0));
+    const grabs: [string, P2, number][] = [['balance', BALANCE, 5.1], ['fourth wheel', FOURTH, 3.4], ['centre wheel', CENTRE, 4.2], ['third wheel', THIRD, 3.8], ['barrel', BARREL, 6.7]];
+    if (!p.ray.intersectPlane(plane, dv)) return part;
+    const g = grabs.find(([, c, r]) => Math.hypot(dv.x / MM - c[0], -dv.z / MM - c[1]) < r);
+    if (!g) return part;
+    hit.copy(dv);
+    return named(g[0]);
+  }
+
   function pointer(p: PointerInfo) {
+    if (p.type === 'move' && !grabbed) {
+      // Once in a while is often enough to know what the cursor is on
+      if (performance.now() - over < 45) return false;
+      over = performance.now();
+      const part = under(p);
+      const can = part && part.name !== 'case' && (twisted || part.ratio ? 'grab' : WINDS.includes(part.name) ? 'turn' : '');
+      if (can) canvas.dataset.cursor = can;
+      else delete canvas.dataset.cursor;
+      return false;
+    }
     if (p.type === 'down') {
-      let part = partAt(p);
+      const part = under(p);
       if (part) {
         touched = true;
         focusGoal.copy(hit);
-      }
-      if (part && !twisted) {
-        // The cage and the hairspring sit right on top of the balance, so a hand on them is a hand on it
-        if ((part.rides && !part.ratio) || part.name === 'hairspring' || part.name === 'fixed wheel') part = named('balance');
-        else if (part.name === 'screw' && Math.hypot(part.home.x - BARREL[0], part.home.z + BARREL[1]) < 1) part = named('ratchet wheel');
-      }
-      if (!twisted && (!part || part.name === 'plate' || part.name === 'case')) {
-        // Wheels are mostly air. Anywhere inside the rim counts.
-        plane.setFromNormalAndCoplanarPoint(dv.set(0, 1, 0), from.set(0, 3.2 * MM, 0));
-        const grabs: [string, P2, number][] = [['balance', BALANCE, 5.1], ['fourth wheel', FOURTH, 3.4], ['centre wheel', CENTRE, 4.2], ['third wheel', THIRD, 3.8], ['barrel', BARREL, 6.7]];
-        if (p.ray.intersectPlane(plane, hit)) {
-          const x = hit.x / MM;
-          const y = -hit.z / MM;
-          const g = grabs.find(([, c, r]) => Math.hypot(x - c[0], y - c[1]) < r);
-          if (g) part = named(g[0]);
-        }
       }
       if (!part || part.name === 'case') return false;
       if (twisted) {
@@ -907,6 +1014,7 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     }
     if (!grabbed) return false;
     if (p.type === 'up') {
+      if (twisted) grabbed.rolling = clamp(grabbed.vel.x * 0.16 - grabbed.vel.z * 0.16, -7, 7); // let go of on the move, it tumbles
       grabbed = null;
       return true;
     }
@@ -928,10 +1036,8 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     lastA = a;
     const v = d / p.dt;
     if (winds) wind(d, v);
-    else if (part.name === 'balance') {
-      amp = clamp(amp + Math.abs(d) * 0.8, 0, 5.8);
-      scrub = clamp(scrub + d * 9, -26, 26);
-    } else {
+    else if (part.name === 'balance') carriedTo = clamp(carriedTo + d, -FULL * 0.61, FULL * 0.61);
+    else {
       // Push a wheel and the rest of the train has to follow
       const sign = ang.escape === 0 ? 1 : Math.sign((part.spin?.() ?? 1) * ang.escape) || 1;
       scrub = clamp((v * sign * 1.3) / Math.max(0.05, part.ratio) + scrub * 0.4, -60, 60);
@@ -1002,6 +1108,9 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     orbit: (dx, dy) => orbit.drag(dx, dy),
     zoom: (d) => orbit.zoom(d),
     resize: (a) => orbit.resize(a),
-    dispose: () => bag.dispose(),
+    dispose: () => {
+      delete canvas.dataset.cursor;
+      bag.dispose();
+    },
   };
 }
