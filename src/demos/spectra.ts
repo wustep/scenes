@@ -870,8 +870,10 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
       glassPose.get(o.name)?.value.set(o.x.x, o.z.x, Math.cos(o.a.x), Math.sin(o.a.x));
       if (o.name === 'comb') o.node.traverse((n) => ((n as THREE.Mesh).material as THREE.ShaderMaterial)?.uniforms?.uPose?.value.set(o.x.x, o.z.x, Math.cos(o.a.x), Math.sin(o.a.x)));
     }
-    const mix = clamp(ease.step(dt), 0, 1);
     ease.target = slow ? 1 : 0;
+    // Damped as it is, the spring never quite reaches its rest, and the light map is drawn every frame until it does
+    if (Math.abs(ease.step(dt) - ease.target) + Math.abs(ease.v) < 1e-3) [ease.x, ease.v] = [ease.target, 0];
+    const mix = clamp(ease.x, 0, 1);
     clock += dt * 0.8 * state.speed * lerp(5, 1, mix);
     uPulse.value.x = clock;
     uPulse.value.w = mix < 0.002 ? 0 : mix;
