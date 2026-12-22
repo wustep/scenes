@@ -802,13 +802,12 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
     if (p.type === 'move') waft(p);
     if (p.type === 'down') {
       const f = find(p);
-      if (!f) return false;
+      if (!f || !onPlane(p, f[1] ? 0.14 : 0.3)) return false;
       [held, turning] = f;
       // Some setups stand them closer than their rings. That is as close as they get.
       for (const o of optics) gaps.set(o, Math.min((held.ring + o.ring) * 1.02, Math.hypot(o.x.x - held.x.x, o.z.x - held.z.x)));
       hover = held;
       hoverRing = turning;
-      if (!onPlane(p, turning ? 0.14 : 0.3)) return false;
       off.set(held.x.x - hit.x, held.z.x - hit.z);
       lastA = Math.atan2(hit.z - held.z.x, hit.x - held.x.x);
       return true;
