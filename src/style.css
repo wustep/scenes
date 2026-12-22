@@ -161,6 +161,7 @@ button {
   padding: 5px 30px;
   background: radial-gradient(closest-side, rgb(0 0 0 / 0.36), transparent);
   transition: opacity 500ms ease;
+  will-change: opacity; /* or the first press has to redraw it into a layer, and can drop a frame */
   pointer-events: none;
   margin-bottom: -4px;
 }
