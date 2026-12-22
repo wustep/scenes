@@ -3,6 +3,9 @@ import { FACE_DIR, FSQ_VERT } from './glsl';
 
 export type Uniforms = Record<string, THREE.IUniform>;
 
+/** Scenes that are drawn somewhere other than on stage: passes, shadow casters, maps of light. */
+const wings = new Set<THREE.Scene>();
+
 /** Collects everything a demo allocates so a single call can release it. */
 export class Bag {
   private items: { dispose(): void }[] = [];
@@ -15,6 +18,14 @@ export class Bag {
 
   defer(fn: () => void) {
     this.offs.push(fn);
+  }
+
+  /** A scene for the wings. It signs in, so that `rehearse` knows about it. */
+  wing() {
+    const s = new THREE.Scene();
+    wings.add(s);
+    this.defer(() => wings.delete(s));
+    return s;
   }
 
   listen<K extends keyof WindowEventMap>(
@@ -73,6 +84,7 @@ export class Pass {
     const mesh = new THREE.Mesh(this.geometry, this.material);
     mesh.frustumCulled = false;
     this.scene.add(mesh);
+    wings.add(this.scene);
   }
 
   render(renderer: THREE.WebGLRenderer, target: THREE.WebGLRenderTarget | null, face = 0, mip = 0) {
@@ -81,8 +93,28 @@ export class Pass {
   }
 
   dispose() {
+    wings.delete(this.scene);
     this.geometry.dispose();
     this.material.dispose();
+  }
+}
+
+/**
+ * A shader is built the first time it is drawn, and that frame is late. So once a scene is up,
+ * whatever its twist will want is built too, a little every frame. The first question to a new
+ * shader waits for all the work already in the queue. Call this before drawing, when there is none.
+ */
+export function* rehearse(renderer: THREE.WebGLRenderer, camera: THREE.Camera, ...stages: (THREE.Scene | undefined)[]) {
+  for (const s of [...stages, ...wings]) {
+    if (s) renderer.compile(s, camera);
+    yield;
+  }
+  type Program = { program?: WebGLProgram; isReady(): boolean; getUniforms(): unknown };
+  let left = [...renderer.info.programs!] as unknown as Program[];
+  for (let patience = 300; left.length && patience; patience--) {
+    const t = performance.now();
+    left = left.filter((p) => p.program && (performance.now() - t > 0.4 || !p.isReady() || !p.getUniforms()));
+    yield;
   }
 }
 

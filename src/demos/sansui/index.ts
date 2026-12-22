@@ -44,7 +44,7 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
   look.shadowTint.setRGB(0.97, 0.99, 1.03);
   look.highTint.setRGB(1.01, 1.0, 0.975);
 
-  const state = { azimuth: -2.2, tines: 7, cover: 0.42, breeze: 0.3 };
+  const state = { azimuth: -1.72, tines: 7, cover: 0.42, breeze: 0.3 };
   const shadow = bag.add(new SunShadow(2048, 5.2, 18, 0.034, 0.012));
 
   // ---- The stones, and what grows round them
@@ -79,7 +79,7 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
   const material = (vertexShader: string, fragment: string, extra: Uniforms = {}, opts: Partial<THREE.ShaderMaterialParameters> = {}) =>
     bag.add(new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader, fragmentShader: WORLD + fragment, uniforms: { ...U, ...extra }, ...opts }));
 
-  const casters = new THREE.Scene();
+  const casters = bag.wing();
   const plain = bag.add(new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide }));
   /** A second mesh that casts the shadow of the first, wherever the first goes. */
   const cast = (m: THREE.Mesh, mat: THREE.Material = plain) => {
@@ -224,7 +224,7 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
   const light = () => {
     const d = smooth(0.06, 0.72, morph);
     const el = lerp(0.44, 0.25, d);
-    const az = state.azimuth - 0.3 * d;
+    const az = state.azimuth - 0.78 * d;
     (U.uSun.value as THREE.Vector3).set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
     (U.uSunCol.value as THREE.Color).setRGB(lerp(6.4, 5.6, d), lerp(4.5, 3.25, d), lerp(2.6, 1.7, d));
     U.uDawn.value = d;

@@ -97,7 +97,8 @@ void main(){
   float ao=nm.a*mix(smoothstep(-.10,.16,vP.y)*.6+.4,1.,k); vec3 c=alb*(sun*max(nl,0.)+(amb+bounce)*ao);
   c+=vec3(.10,.13,.24)*snow*amb; vec3 Hv=normalize(uSun+V); float a=mix(.42,.5,k); float F=.04+.96*pow(1.-clamp(dot(N,V),0.,1.),5.); c+=sun*max(nl,0.)*ggx(max(dot(N,Hv),0.),a)*.05+env(reflect(-V,N),4.5)*min(F,.16)*ao*.4*(1.-k);
   // There is a lot of morning between here and there
-  if(k>0.){ vec3 air=dawn(normalize(vec3(-V.x,.03,-V.z))); c=mix(c,air,k*(1.-exp(-far*.021))*(.62+.9*exp(-max(vP.y-.1,0.)*3.4))); }
+  if(k>0.){ vec3 air=dawn(normalize(vec3(-V.x,.03,-V.z))); float to=dot(normalize(-V.xz),normalize(uSun.xz))*.5+.5,low=exp(-max(vP.y-.02-.30*(vnoise(vec3(vP.x*3.1,vP.y*7.-uTime*.05,vP.z*3.1)+uTime*.07)-.5),0.)*4.6);
+    air=mix(air,mix(vec3(.37,.35,.49),vec3(1.02,.76,.66),to*to),low); c=mix(c,air,k*(1.-exp(-far*.021))*(.5+3.2*low)); }
   o=vec4(veil(c,far),1.); }`;
 
 const SKIN = /* glsl */ `
@@ -168,8 +169,11 @@ void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); vec3 V=eye/far,N
 export const WALL = /* glsl */ `
 in vec3 vP; in vec3 vN; in vec3 vO; out vec4 o; uniform float uPart;
 void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); vec3 c; vec3 N=normalize(vN);
-  if(uPart>1.5){ vec2 p=vP.xy; float sway=.05*sin(uTime*.7+p.x*1.3)+.03*sin(uTime*1.9+p.y*3.); p.x+=sway*smoothstep(.5,3.,p.y); float a=fbm(p*1.05+3.),b=fbm(p*3.1+7.),d=vnoise(p*9.); float red=smoothstep(.50,.62,fbm(p*vec2(.42,.6)+21.)); vec3 dark=mix(vec3(.010,.019,.006),vec3(.030,.010,.005),red),lit=mix(vec3(.20,.29,.050),vec3(.52,.115,.022),red);
-    float to=max(-uSun.z,0.)*.8+.5; c=mix(dark,lit*to,smoothstep(.42,.80,a*.55+b*.45)); for(int k=0;k<2;k++){ vec2 g=p*(k==0?5.3:8.9)+float(k)*3.7; vec3 h=hash32(floor(g)); float on=smoothstep(.16+.12*h.x,.05,length(fract(g)-.25-.5*h.xy)); c+=on*pow(h.z,14.)*smoothstep(.40,.62,a)*(lit*.8+vec3(.26,.24,.12))*15.*to; } c+=vec3(1.7,1.9,2.)*smoothstep(.66,.74,b*.6+a*.4+.05*(p.y-2.))*1.3; }
+  if(uPart>1.5){ vec2 p=vP.xy; float sway=.05*sin(uTime*.7+p.x*1.3)+.03*sin(uTime*1.9+p.y*3.); p.x+=sway*smoothstep(.5,3.,p.y); float a=fbm(p*1.05+3.),b=fbm(p*3.1+7.),d=vnoise(p*9.); float turn=smoothstep(.38,.66,fbm(p*vec2(.42,.6)+21.)+.16*(b-.5)); vec3 dark=mix(vec3(.010,.019,.006),vec3(.034,.011,.005),turn),lit=turn<.5?mix(vec3(.17,.27,.045),vec3(.46,.33,.045),turn*2.):mix(vec3(.46,.33,.045),vec3(.55,.095,.020),turn*2.-1.);
+    float to=max(-uSun.z,0.)*.8+.5; c=mix(dark,lit*to,smoothstep(.36,.76,a*.46+b*.32+d*.22));
+    // Single leaves with the sun in them, thrown out of focus: a few that dazzle, and a great many that only glow
+    for(int k=0;k<4;k++){ float n=float(k); vec2 g=p*(k==0?5.3:k==1?8.9:k==2?3.1:4.3)+n*3.7; vec3 h=hash32(floor(g)+n*17.); float r=(k<2?.16:.30)+.12*h.x,l=length(fract(g)-.5-(.5-r)*(h.xy*2.-1.)*.9),on=smoothstep(r,r*.72,l)*(.72+.28*smoothstep(r*.4,r*.9,l)); vec3 glow=mix(lit*2.1,vec3(.46,.42,.24),.25*h.y);
+      c+=on*smoothstep(.36,.60,a)*to*(k<2?pow(h.z,14.)*(lit*.8+vec3(.26,.24,.12))*13.:pow(h.z,3.5)*glow*.62); } c+=vec3(1.7,1.9,2.)*smoothstep(.66,.74,b*.6+a*.4+.05*(p.y-2.))*1.3; }
   else { vec3 alb; if(uPart>.5){ float r=abs(fract(vP.x*4.6)-.5)*2.; N=normalize(N+vec3((fract(vP.x*4.6)-.5)*-1.8,0.,0.)); alb=vec3(.092,.084,.076)*(.6+.6*vnoise(vP.xz*vec2(9.,30.))); alb*=.45+.55*smoothstep(0.,.35,r); }
     else { float n=fbm(vP.xy*vec2(1.6,1.6)+2.),m=fbm(vP.xy*vec2(6.,1.1)+9.); alb=mix(vec3(.37,.255,.150),vec3(.52,.395,.255),n); alb*=mix(.55,1.,smoothstep(-.05,.34,vP.y+.24*(m-.5))); alb*=mix(1.,.62,smoothstep(.5,.75,m)*smoothstep(.2,.9,vP.y)); alb=mix(alb,vec3(.09,.075,.06),smoothstep(.07,.05,vP.y)); }
     float go=leaves(vP)*sunShadow(vP,N); c=alb*(uSunCol*go*max(dot(N,uSun),0.)+irr(N)*(.55+.45*smoothstep(0.,.5,vP.y))); }
@@ -215,17 +219,18 @@ export function grit(renderer: THREE.WebGLRenderer, bag: Bag) {
 /** The light that gets through the leaves: a few hundred small round suns, swaying. */
 export class Canopy {
   private readonly target: THREE.WebGLRenderTarget;
-  private readonly scene = new THREE.Scene();
+  private readonly scene: THREE.Scene;
   private readonly camera = new THREE.Camera();
   private readonly tone: Pass;
   private readonly out: THREE.WebGLRenderTarget;
   private readonly u: Uniforms;
 
   constructor(bag: Bag, sun: THREE.IUniform) {
+    this.scene = bag.wing();
     const make = (n: number, type: THREE.TextureDataType) => bag.add(new THREE.WebGLRenderTarget(n, n, { type, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
     this.target = make(768, THREE.HalfFloatType);
     this.out = make(768, THREE.HalfFloatType);
-    const count = 4200;
+    const count = 2600;
     const rand = rng(4242);
     const at = new Float32Array(count * 4);
     for (let i = 0; i < count * 4; i++) at[i] = rand();
@@ -245,9 +250,9 @@ export class Canopy {
         vertexShader: /* glsl */ `precision highp float; in vec4 at; out vec2 vQ; out float vA; uniform vec3 uSun; uniform float uCover,uWind,uTime; ${NOISE}
           void main(){ vec2 c=at.xy*2.-1.; float bough=vnoise(c*2.1+7.); float w=uWind; vec2 sway=vec2(sin(uTime*(.7+at.z)+at.w*40.),cos(uTime*(.9+at.w*.8)+at.z*31.))*.0045*(.2+w*1.7); sway+=vec2(sin(uTime*.55+bough*9.),.5*sin(uTime*.8+bough*7.))*.014*w;
             // Gaps come in clumps, because leaves do
-            float open=vnoise(c*1.9+3.)*.62+vnoise(c*6.1+11.)*.38,show=smoothstep(.0,.16,open+.42*at.w-mix(.18,.98,uCover)+.02*sin(uTime*(1.+at.z*2.))*w); vA=show*(.45+.55*at.z);
-            vec2 s=normalize(uSun.xz),p=position.xy*mix(.0075,.0165,at.z*at.z); vec2 q=s*(p.x/max(uSun.y,.25))+vec2(-s.y,s.x)*p.y; vQ=position.xy; gl_Position=vec4(c+sway+q,0.,show<=0.?2.:1.); }`,
-        fragmentShader: /* glsl */ `precision highp float; in vec2 vQ; in float vA; out vec4 o; void main(){ float r=length(vQ); o=vec4(smoothstep(1.,.62,r)*vA); }`,
+            float open=vnoise(c*1.7+5.2)*.64+vnoise(c*5.3+11.)*.36,show=smoothstep(.0,.16,open+.20*at.w-mix(.08,.92,uCover)+.02*sin(uTime*(1.+at.z*2.))*w); vA=show*(.45+.55*at.z);
+            vec2 s=normalize(uSun.xz),p=position.xy*mix(.011,.036,at.z*at.z); vec2 q=s*(p.x/max(uSun.y,.25))+vec2(-s.y,s.x)*p.y; vQ=position.xy; gl_Position=vec4(c+sway+q,0.,show<=0.?2.:1.); }`,
+        fragmentShader: /* glsl */ `precision highp float; in vec2 vQ; in float vA; out vec4 o; void main(){ float r=length(vQ); o=vec4(smoothstep(1.,.45,r)*vA); }`,
       }),
     );
     const mesh = new THREE.Mesh(g, m);

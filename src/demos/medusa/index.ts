@@ -303,6 +303,7 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
     yawRange: 1.4,
     pitchRange: [-0.7, 0.55],
     radiusRange: [3.6, 12],
+    span: 0.92,
   });
   const look = defaultLook({ exposure: 1, aperture: 0.045, maxBlur: 0.014, bloom: 0.12, ao: 0, vignette: 0.75, grain: 0.024, contrast: 1.2, saturation: 1.16 });
   look.shadowTint.setRGB(0.96, 0.99, 1.05);
@@ -383,7 +384,7 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
     causGeo.setAttribute('aOff', new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 1, 0, -1, 0, 0, 1, 0, -1, 1, 1, 1, -1, -1, 1, -1, -1]), 2));
     causGeo.instanceCount = 9;
   }
-  const causScene = new THREE.Scene();
+  const causScene = bag.wing();
   const causMesh = new THREE.Mesh(
     causGeo,
     new THREE.ShaderMaterial({
@@ -930,7 +931,7 @@ export function createMedusa({ renderer, canvas, twist, calm }: DemoContext): De
 
     orbit.step(dt);
     const h = renderer.getDrawingBufferSize(size2).y;
-    (U.uView.value as THREE.Vector2).set((2 * Math.tan((camera.fov * Math.PI) / 360)) / h, h);
+    (U.uView.value as THREE.Vector2).set((2 * Math.tan((camera.fov * Math.PI) / 360)) / camera.zoom / h, h);
     uFocus.value = v1.copy(hero.pos).sub(camera.position).dot(camera.getWorldDirection(v2));
     look.focus = uFocus.value;
     look.exposure = state.exposure * lerp(1, 1.35, U.uDark.value as number);

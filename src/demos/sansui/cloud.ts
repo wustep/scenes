@@ -35,7 +35,7 @@ export interface Wake {
 export class Clouds {
   readonly uniforms: Uniforms;
   /** Everything solid, so the march knows where to stop. */
-  readonly solids = new THREE.Scene();
+  readonly solids: THREE.Scene;
   readonly wakes: Wake[] = [];
   private readonly field: THREE.WebGLRenderTarget;
   private readonly tops: THREE.WebGLRenderTarget;
@@ -51,6 +51,7 @@ export class Clouds {
 
   /** `world` is the shader source and uniforms shared with the rest of the scene. */
   constructor(private renderer: THREE.WebGLRenderer, private bag: Bag, world: string, shared: Uniforms) {
+    this.solids = bag.wing();
     const map = (w: number, h: number, extra: Partial<THREE.RenderTargetOptions> = {}) =>
       bag.add(new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, ...extra }));
     this.tops = map(W, H);

@@ -24,6 +24,44 @@ const arrow = (e: KeyboardEvent) => (e.key === 'ArrowRight' || e.key === 'ArrowU
 const unit = (r: Range, v = r.get()) => clamp((v - r.min) / (r.max - r.min));
 const read = (r: Range) => (r.read ? r.read(r.get()) : `${Math.round(unit(r) * 100)}`);
 
+/** Calls `step` every frame, for as long as it returns true and the control is still on the page. */
+function ride(n: HTMLElement, step: (dt: number) => boolean) {
+  let last = performance.now();
+  let id = requestAnimationFrame(function tick(now) {
+    const dt = clamp((now - last) / 1000, 0, 0.05);
+    last = now;
+    if (n.isConnected && step(dt)) id = requestAnimationFrame(tick);
+  });
+  return () => cancelAnimationFrame(id);
+}
+
+/** Gives a control some mass: let go of it while it is moving and it runs on. `turn` returns false at the end of its travel. */
+function coast(n: HTMLElement, turn: (by: number) => boolean) {
+  let v = 0;
+  let t = 0;
+  let stop = () => {};
+  return {
+    down() {
+      stop();
+      v = 0;
+      t = performance.now();
+    },
+    move(by: number) {
+      const now = performance.now();
+      const dt = Math.max(4, now - t) / 1000;
+      v += (by / dt - v) * Math.min(1, dt * 28);
+      t = now;
+    },
+    up() {
+      if (Panel.calm || performance.now() - t > 50) return;
+      stop = ride(n, (dt) => {
+        v *= Math.exp(-dt * 4.5);
+        return Math.abs(v) > 0.015 && turn(v * dt);
+      });
+    },
+  };
+}
+
 /** Follows one pointer from press to release. */
 function track(n: HTMLElement, on: { down?(e: PointerEvent): void; move(e: PointerEvent): void; up?(): void }) {
   n.addEventListener('pointerdown', (e) => {
@@ -123,22 +161,34 @@ export class Panel {
   readonly root = el('div', 'panel');
   private refreshers: (() => void)[] = [];
   private hint: HTMLElement;
+  private hush = 0;
   private codeOpen = false;
   private lastTick = 0;
+  private dock: HTMLElement;
+  private modes: HTMLElement;
+  private bench: HTMLElement;
+  private deck: HTMLElement;
+  private turn: HTMLElement;
   private fold: HTMLButtonElement;
+  private settle = () => {};
+  /** Where the controls begin, in pixels from the top of the window. */
+  top = innerHeight;
+  /** Set when the visitor has asked for less movement. */
+  static calm = false;
   /** Whether the deck is tucked away. Survives switching scenes. */
   private static folded = Math.min(innerWidth, innerHeight) < 560;
 
-  constructor(private spec: DemoSpec, private demo: Demo, private onTwist: (on: boolean) => void) {
+  constructor(private spec: DemoSpec, private demo: Demo, private onTwist: () => void) {
     this.hint = el('p', 'hint', { 'aria-live': 'polite' }, demo.twist.get() ? spec.twistHint : spec.hint);
-    const modes = el('div', 'modes', {}, ...demo.modes.map((m) => this.mode(m)));
-    const bench = el('div', 'bench', {}, ...demo.controls.map((c) => this.control(c)));
+    this.modes = el('div', 'modes', {}, ...demo.modes.map((m) => this.mode(m)));
+    this.bench = el('div', 'bench', {}, ...demo.controls.map((c) => this.control(c)));
+    this.turn = this.twist();
     this.fold = el('button', 'fold', { type: 'button' });
     this.fold.addEventListener('click', () => this.toggleFold());
-    const deck = el('section', 'deck glass', { 'aria-label': `${spec.name} controls` }, bench, this.twist(), this.fold);
-    const dock = el('div', 'dock', {}, this.hint, ...(demo.modes.length ? [modes] : []), deck);
+    this.deck = el('section', 'deck glass', { 'aria-label': `${spec.name} controls` }, this.bench, this.turn, this.fold);
+    this.dock = el('div', 'dock', {}, this.hint, ...(demo.modes.length ? [this.modes] : []), this.deck);
     const { button, pop } = this.popover();
-    this.root.append(dock, button, pop);
+    this.root.append(this.dock, button, pop);
     this.root.style.setProperty('--accent', spec.accent);
     this.showFold();
     this.refresh();
@@ -151,15 +201,49 @@ export class Panel {
     this.fold.replaceChildren(icon(Panel.folded ? 'M2 5h5m4 0h3M9 3.2v3.6M2 11h2m4 0h6M6 9.2v3.6' : 'M4 6.2 8 10l4-3.8'));
   }
 
+  /** By layout, not by eye: the controls may still be sliding into place. */
+  measure() {
+    const n = Panel.folded || !this.modes.isConnected ? this.deck : this.modes;
+    this.top = this.dock.offsetTop + n.offsetTop;
+  }
+
   toggleFold() {
+    const { deck, bench, turn, fold, hint } = this;
+    const box = (n: HTMLElement) => n.getBoundingClientRect();
+    const movers = [turn, fold, hint];
+    const from = box(deck);
+    const was = movers.map(box);
+    this.settle();
     Panel.folded = !Panel.folded;
     this.showFold();
+    this.measure();
+    if (Panel.calm) return;
+
+    // The glass grows or shrinks to its new size. What sits on it is pinned where it will end up, so nothing
+    // re-wraps on the way, and the switch slides over from where it was.
+    const to = box(deck);
+    const pinned = [bench, turn, fold].map((n) => [n, box(n)] as const);
+    for (const [n, r] of pinned) Object.assign(n.style, { position: 'absolute', margin: '0', left: `calc(50% + ${r.left - to.left - to.width / 2}px)`, bottom: `${to.bottom - r.bottom}px`, width: `${r.width}px`, height: `${r.height}px` });
+    const how = { duration: 380, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+    const size = (r: DOMRect) => ({ width: `${r.width}px`, height: `${r.height}px`, overflow: 'clip' });
+    const moves = [deck.animate([size(from), size(to)], how)];
+    movers.forEach((n, i) => {
+      const at = box(n);
+      moves.push(n.animate([{ transform: `translate(${was[i].left - at.left}px, ${was[i].top - at.top}px)` }, { transform: 'none' }], how));
+    });
+    if (!Panel.folded) for (const n of [bench, this.modes]) moves.push(n.animate([{ opacity: 0 }, { opacity: 0, offset: 0.2 }, { opacity: 1 }], how.duration));
+    this.settle = () => {
+      this.settle = () => {};
+      moves.forEach((m) => m.cancel());
+      pinned.forEach(([n]) => (n.style.cssText = ''));
+    };
+    moves[0].onfinish = () => this.settle();
   }
 
   toggleTwist() {
     const on = !this.demo.twist.get();
     this.demo.twist.set(on);
-    this.onTwist(on);
+    this.onTwist();
     this.say(on ? this.spec.twistHint : this.spec.hint);
     this.refresh();
   }
@@ -228,8 +312,15 @@ export class Panel {
       const r = d.getBoundingClientRect();
       return Math.atan2(e.clientX - r.left - r.width / 2, -(e.clientY - r.top - r.height / 2));
     };
+    const by = (da: number) => {
+      c.set(c.get() + da);
+      this.refresh();
+      return true;
+    };
+    const mass = coast(d, by);
     track(d, {
       down: (e) => {
+        mass.down();
         last = at(e);
         c.set(last);
         this.refresh();
@@ -240,9 +331,10 @@ export class Panel {
         if (da > Math.PI) da -= TAU;
         if (da < -Math.PI) da += TAU;
         last = a;
-        c.set(c.get() + da);
-        this.refresh();
+        mass.move(da);
+        by(da);
       },
+      up: mass.up,
     });
     d.addEventListener('keydown', (e) => {
       const s = arrow(e);
@@ -314,16 +406,27 @@ export class Panel {
     });
     let v = 0;
     let x = 0;
+    const by = (d: number) => {
+      const to = clamp(v + d * (c.max - c.min), c.min, c.max);
+      const free = to !== v;
+      v = to;
+      put(v);
+      return free;
+    };
+    const mass = coast(n, by);
     track(n, {
       down: (e) => {
+        mass.down();
         v = c.get();
         x = e.clientX;
       },
       move: (e) => {
-        v = clamp(v + ((e.clientX - x) / (e.shiftKey ? THROW * 4 : THROW)) * (c.max - c.min), c.min, c.max);
+        const d = (e.clientX - x) / (e.shiftKey ? THROW * 4 : THROW);
         x = e.clientX;
-        put(v);
+        mass.move(d);
+        by(d);
       },
+      up: mass.up,
     });
     return n;
   }
@@ -349,13 +452,27 @@ export class Panel {
       const m = 11;
       put((e.clientX - r.left - m) / (r.width - 2 * m), 1 - (e.clientY - r.top - m) / (r.height - 2 * m));
     };
+    // Springs back rather than jumping, so whatever it drives dies down instead of stopping dead
+    let stop = () => {};
     const rest = () => {
       if (!c.home) return;
-      c.x.set(c.home[0]);
-      c.y.set(c.home[1]);
-      this.refresh();
+      stop();
+      const axes = [c.x, c.y].map((r, i) => ({ r, to: c.home![i], x: r.get(), v: 0, w: r.max - r.min }));
+      stop = ride(n, (dt) => {
+        let moving = false;
+        for (const a of axes) {
+          a.v += ((a.to - a.x) * 150 - a.v * 17) * dt;
+          a.x += a.v * dt;
+          const near = Panel.calm || Math.abs(a.to - a.x) + Math.abs(a.v) * 0.1 < a.w * 0.004;
+          a.r.set(near ? a.to : clamp(a.x, a.r.min, a.r.max));
+          moving ||= !near;
+        }
+        this.refresh();
+        return moving;
+      });
     };
-    track(n, { down: at, move: at, up: rest });
+    const hold = (e: PointerEvent) => (stop(), at(e));
+    track(n, { down: hold, move: at, up: rest });
     const first: [number, number] = [c.x.get(), c.y.get()];
     n.addEventListener('dblclick', () => put((first[0] - c.x.min) / (c.x.max - c.x.min), (first[1] - c.y.min) / (c.y.max - c.y.min)));
     n.addEventListener('keydown', (e) => {
@@ -395,7 +512,7 @@ export class Panel {
   private popover() {
     const pop = el('div', 'code glass', { id: 'scene-code' });
     pop.hidden = true;
-    const button = el('button', 'code-toggle glass', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'scene-code' }, 'scene.js');
+    const button = el('button', 'code-toggle glass', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'scene-code', 'aria-label': 'scene.js' }, el('span', 'wide', {}, 'scene.js'), el('span', 'slim', {}, '{ }'));
     button.addEventListener('click', () => {
       this.codeOpen = !this.codeOpen;
       pop.hidden = !this.codeOpen;
@@ -453,12 +570,19 @@ export class Panel {
   }
 
   private say(text: string) {
-    this.hint.textContent = text;
-    this.hint.classList.remove('is-gone');
+    const show = () => {
+      this.hint.textContent = text;
+      this.hint.classList.remove('is-gone');
+    };
+    clearTimeout(this.hush);
+    if (this.hint.classList.contains('is-gone')) return show();
+    this.hint.classList.add('is-gone');
+    this.hush = window.setTimeout(show, 160);
   }
 
   /** The hint has done its job once someone touches the scene. */
   touched() {
+    clearTimeout(this.hush);
     this.hint.classList.add('is-gone');
   }
 

@@ -83,7 +83,9 @@ export function createDrape(bag: Bag, muse: Muse, plinth: THREE.Vector3): Drape 
     void pull(vec3 p,ivec2 j,float r,float k,float squeeze){ if(!in_(j)) return; vec3 d=texelFetch(uPos,j,0).xyz-p; float l=max(length(d),1e-6),e=l-r; float s=e>0.?k:k*squeeze; sum+=d*(e/l)*.5*s; wt+=k; }
     void main(){ ivec2 i=ivec2(gl_FragCoord.xy); vec4 b=texelFetch(uBase,i,0),c=texelFetch(uPos,i,0); float stone=b.w*(1.-uMelt); if(stone>.97){ o=vec4(c.xyz,b.w); return; }
       // Silk lying on skin takes up its slack without creasing. Off the face it has to fold.
-      float face=smoothstep(-.92,-.55,b.y),hug=uCrease.w*mix(uCrease.w,1.,face),lies=smoothstep(.088,.034,solid(b.xyz))*mix(hug*.55,.30+.70*hug,face),slack=mix(1.,.10,lies); vec3 p=c.xyz; sum=vec3(0.); wt=1e-5; float r=L*mix(uCrease.x,min(uCrease.x,1.),lies);
+      float high=solid(b.xyz),face=smoothstep(-.92,-.55,b.y),hug=uCrease.w*mix(uCrease.w,1.,face),lies=smoothstep(.088,.034,high)*mix(hug*.55,.30+.70*hug,face),slack=mix(1.,.10,lies);
+      // One fold lying on another must not sink through to the skin, so each keeps near its own height. The front of the face has only the one.
+      float bed=mix(clamp(high-.012,.016,.07),.016,face*smoothstep(.12,.32,b.z)); vec3 p=c.xyz; sum=vec3(0.); wt=1e-5; float r=L*mix(uCrease.x,min(uCrease.x,1.),lies);
       pull(p,i+ivec2(1,0),r,1.,slack); pull(p,i-ivec2(1,0),r,1.,slack); pull(p,i+ivec2(0,1),r,1.,slack); pull(p,i-ivec2(0,1),r,1.,slack);
       float g=r*1.41421; pull(p,i+ivec2(1,1),g,.35,.6*slack); pull(p,i-ivec2(1,1),g,.35,.6*slack); pull(p,i+ivec2(1,-1),g,.35,.6*slack); pull(p,i+ivec2(-1,1),g,.35,.6*slack);
       // Reaching further for company keeps the folds from getting smaller than the cloth would allow
@@ -91,7 +93,7 @@ export function createDrape(bag: Bag, muse: Muse, plinth: THREE.Vector3): Drape 
       pull(p,i+ivec2(5,5),r*7.07107,s*.5,.8*slack); pull(p,i-ivec2(5,5),r*7.07107,s*.5,.8*slack); pull(p,i+ivec2(5,-5),r*7.07107,s*.5,.8*slack); pull(p,i+ivec2(-5,5),r*7.07107,s*.5,.8*slack);
       vec3 q=p+sum/wt*1.7; // Where it lies on the face it may stray further, or it would never find the corners of the eyes
       float far=uCrease.y+.06*lies; vec3 k=q-b.xyz; float l=length(k); k*=.996*min(1.,far/max(l,1e-6)); q=b.xyz+k;
-      float d=smoother(q)-.016; if(d<0.) q-=outward(q)*d; else if(d<.12) q-=outward(q)*d*hug*.20*(1.-d/.12);
+      float d=smoother(q)-bed; if(d<0.) q-=outward(q)*d; else if(d<.12) q-=outward(q)*d*hug*.20*(1.-d/.12);
       float f=slab(q)-.008; if(f<0.) q.y-=f*step(uPlinth.y-.05,q.y);
       o=vec4(mix(q,p,smoothstep(.5,.97,stone)),b.w); }`, { uBase: { value: base.texture }, uPos: { value: null }, uMelt: { value: 0 }, ...uniforms }));
   const keepPass = bag.add(new Pass(/* glsl */ `${HEAD}

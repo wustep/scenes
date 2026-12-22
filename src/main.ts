@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import './style.css';
+import { lerp, rehearse } from './core/gpu';
 import { Post } from './core/post';
 import { Panel, Switcher } from './core/ui';
 import type { Demo, DemoSpec, PointerInfo } from './core/types';
@@ -85,6 +86,7 @@ const query = new URLSearchParams(location.search);
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
 const ui = document.querySelector<HTMLElement>('#ui')!;
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+Panel.calm = calm;
 
 function boot() {
   let renderer: THREE.WebGLRenderer;
@@ -107,8 +109,11 @@ function boot() {
   let token = 0;
   let held: 'demo' | 'orbit' | 'pinch' | null = null; // who has the pointer
   let fade = 0;
+  let dark: (() => void) | null = null; // waiting for the old scene to go dark
+  let stage = { lift: 0, zoom: 1 }; // how the picture has been moved to keep clear of the controls
   let time = 0;
   let last = performance.now();
+  let rehearsal: Generator | null = null; // getting ready for the twist
 
   // Each scene finds the render scale this machine can hold, unless it is pinned with ?q=
   const pinned = Number(query.get('q')) || 0;
@@ -128,6 +133,23 @@ function boot() {
     const s = renderer.getDrawingBufferSize(new THREE.Vector2());
     post.resize(s.x, s.y);
     demo?.resize(w / h);
+    panel?.measure();
+    raise();
+  };
+
+  // On a small screen the controls cover a good part of the picture, so the lens shifts to centre it in what is left.
+  // A phone on its side has so little height that it has to shrink as well.
+  const clear = () => {
+    const [w, h] = [innerWidth, innerHeight];
+    if (!panel || !demo || demo.bleed || Math.min(w, h) >= 560) return { lift: 0, zoom: 1 };
+    const top = w > h ? 50 : 60;
+    return { lift: Math.min(0.3, Math.max(0, 0.5 - (top + panel.top) / 2 / h)), zoom: w > h ? Math.min(1, (panel.top - top) / h / 0.8) : 1 };
+  };
+  const raise = () => {
+    if (!demo || (!stage.lift && stage.zoom === 1 && !demo.camera.view)) return;
+    const a = innerWidth / innerHeight;
+    demo.camera.zoom = stage.zoom;
+    demo.camera.setViewOffset(a, 1, 0, stage.lift, a, 1);
   };
 
   // Links that came in as ?demo=2 stay that way. Everything else gets the readable ?scene=rime.
@@ -144,26 +166,58 @@ function boot() {
     history.replaceState(null, '', url);
   };
 
+  // Chrome skips a frame a fifth of a second after the address changes, just as a twist gets going.
+  // So the address waits until things have settled, or until someone reaches for it.
+  let owed = 0;
+  const catchUp = () => {
+    clearTimeout(owed);
+    if (owed && demo && live === index) link(live, demo.twist.get());
+    owed = 0;
+  };
+  const linkLater = () => {
+    clearTimeout(owed);
+    owed = window.setTimeout(catchUp, 4000);
+  };
+  addEventListener('blur', catchUp);
+  addEventListener('pagehide', catchUp);
+  document.documentElement.addEventListener('pointerleave', catchUp);
+
+  /** The old scene goes dark before the new one is built. */
+  const dim = () =>
+    new Promise<void>((done) => {
+      panel?.root.classList.add('is-leaving');
+      if (!demo || document.hidden) done();
+      else dark = done;
+    });
+
   async function show(i: number, twist = false) {
     if (i === index) return;
     index = i;
     const mine = ++token;
+    dark = null;
+    panel?.root.classList.remove('is-leaving');
     switcher.select(i);
+    clearTimeout(owed);
+    owed = 0;
     link(i, twist);
     document.title = SPECS[i].name;
     delete document.documentElement.dataset.ready;
 
     const create = await SPECS[i].load();
     if (mine !== token) return;
+    await dim();
+    if (mine !== token) return;
     panel?.root.remove();
     demo?.dispose();
     renderer.renderLists.dispose();
     demo = create({ renderer, canvas, twist, calm });
-    panel = new Panel(SPECS[i], demo, (on) => link(i, on));
+    panel = new Panel(SPECS[i], demo, linkLater);
     ui.append(panel.root);
+    panel.measure();
     live = i;
-    held = null;
+    held = rehearsal = null;
     fade = frames = mean = before = 0;
+    stage = clear();
     resize();
   }
 
@@ -265,16 +319,29 @@ function boot() {
     if (!demo) return;
     const dt = Math.min(raw, 1 / 20);
     time += dt;
-    fade = Math.min(1, fade + dt * 2.2);
+    fade = Math.min(1, Math.max(0, fade + dt * (dark ? -7 : 2.2)));
+    // Chrome complains about shaders that are thrown away while they are being built
+    if (dark && !fade && !rehearsal) {
+      dark();
+      dark = null;
+    }
+    const goal = clear();
+    if (Math.abs(goal.lift - stage.lift) + Math.abs(goal.zoom - stage.zoom) > 3e-4) {
+      const k = calm ? 1 : 1 - Math.exp(-dt * 9);
+      stage = { lift: lerp(stage.lift, goal.lift, k), zoom: lerp(stage.zoom, goal.zoom, k) };
+      raise();
+    }
+    if (frames === 50 && !dark) rehearsal = rehearse(renderer, demo.camera, demo.scene, demo.overlay);
+    if (rehearsal?.next().done) rehearsal = null;
     renderer.info.reset();
     demo.update(dt, time);
     post.render(demo.scene, demo.camera, demo.look, time, fade * fade * (3 - 2 * fade), demo.overlay);
     panel?.tick(now);
 
     frames++;
-    if (frames === 30) document.documentElement.dataset.ready = String(index + 1);
-    // Whatever the twist will need, so that it doesn't have to be waited for
-    if (frames === 50) renderer.compile(demo.scene, demo.camera);
+    if (frames === 30) document.documentElement.dataset.ready = String(live + 1);
+    // Fetch the other scenes while nobody is waiting for one
+    if (frames === 100) SPECS.reduce<Promise<unknown>>((line, s) => line.then(s.load), Promise.resolve()).catch(() => {});
     if (!pinned && frames > 40 && !settled.has(live)) adapt(raw);
   };
 

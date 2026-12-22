@@ -82,11 +82,11 @@ float stars(vec2 p){
   return s;
 }
 #ifdef BAKE
-// A rank of spruce seen sharp and small: whorls of branches, wide below and narrow above
+// The edge of a forest seen small: a soft wall of it, with a spruce standing clear here and there
 vec2 rank(float a,float el,float f,float seed,float tall){
-  float in_=0.,lit=0.; float q=a*f+seed; float i0=floor(q);
-  for(int k=-1;k<=1;k++){ float i=i0+float(k); float r1=hash11(i+seed),r2=hash11(i+seed*3.1),r3=hash11(i+seed*7.7); float t=tall*(.4+.8*r3); float v=el/t; if(v>1.) continue;
-    float whorl=1.-fract(v*(9.+5.*r2)+r1); float w=(.30+.34*r2)*pow(max(1.-v,0.),.86)*(.56+.44*whorl); float d=abs(q-i-.5-(r1-.5)*.7); float e=.05; float m=smoothstep(w+e,w-e,d); if(m>in_){ in_=m; lit=(.4+.6*whorl)*r3; } }
+  float q=a*f+seed; float i0=floor(q),in_=smoothstep(.16,-.16,el/tall-.30-.34*vnoise(vec2(q*.45,seed))-.16*vnoise(vec2(q*1.7,seed+5.))),lit=.3*in_;
+  for(int k=-1;k<=1;k++){ float i=i0+float(k); float r1=hash11(i+seed),r2=hash11(i+seed*3.1),r3=hash11(i+seed*7.7); if(fract(r1*7.3)>.34) continue; float t=tall*(.75+.5*r3); float v=el/t; if(v>1.) continue;
+    float whorl=1.-fract(v*(9.+5.*r2)+r1); float w=(.42+.34*r2)*pow(max(1.-v,0.),.8)*(.66+.34*whorl); float d=abs(q-i-.5-(r1-.5)*.7); float e=.10; float m=smoothstep(w+e,w-e,d); if(m>in_){ in_=m; lit=(.4+.6*whorl)*r3; } }
   return vec2(in_,lit);
 }
 #endif
@@ -109,8 +109,8 @@ vec3 sky(vec3 d){
   float lamps=mix(exp(-ang*3.),.55+.45*exp(-ang*2.),smoothstep(0.,.1,night)); vec3 warm=st*uSkyK.y;
   // Two ranks of spruce with mist lying between them
   #ifdef BAKE
-  vec2 fr=rank(a,el-.012,19.,3.,.12); vec3 cf=uPal[6]*dim+warm*(.80*exp(-ang*4.6)+.05); c=mix(c,cf*(.8+.5*fr.y),fr.x*.92);
-  float gap=smoothstep(.06,.30,ang); vec2 nr=rank(a,el-.006,8.5,11.,.30*mix(.35,1.,gap)*mix(1.,.6,night)); vec3 cn=uPal[7]*dim+uPal[6]*.10*nr.y+warm*(.34*exp(-ang*5.2)+.006); c=mix(c,cn,nr.x);
+  vec2 fr=rank(a,el-.012,31.,3.,.088); vec3 cf=uPal[6]*dim+warm*(.80*exp(-ang*4.6)+.05); c=mix(c,cf*(.8+.5*fr.y),fr.x*.92);
+  float gap=smoothstep(.06,.30,ang); vec2 nr=rank(a,el-.004,13.,11.,.130*mix(.35,1.,gap)*mix(1.,.7,night)*(.55+.9*vnoise(vec2(a*2.3+4.,7.)))); vec3 cn=uPal[7]*dim+uPal[6]*.10*nr.y+warm*(.34*exp(-ang*5.2)+.006); c=mix(c,cn,nr.x);
   c+=mix(uPal[8],uPal[9],.5)*uSkyK.z*lamps*step(.80,hash11(floor(a*26.)+5.))*smoothstep(.45,.1,abs(fract(a*26.)-.5))*smoothstep(.020,.006,abs(el-.018-.03*hash11(floor(a*26.)+2.)))*3.;
   #else
   float hf=mix(.075,.035,night)+spruce(a,23.,3.,.075); float tf=smoothstep(hf+.022,hf-.022,el);

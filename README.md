@@ -4,7 +4,7 @@ Eight photorealistic, interactive 3D scenes written entirely in code (Vite, Type
 
 **Live:** https://scenes-wustep.vercel.app
 
-Everything in a scene can be handled directly. A small deck of dials, wheels and pads holds the rest, and every scene has one switch that breaks its rules.
+Everything in a scene can be handled directly. A small deck of dials, wheels and pads holds the rest, and every scene has one switch that breaks its rules. Dials and wheels have some weight, so a flick keeps them turning.
 
 Drag empty space to look around, and scroll or pinch to move closer. To look around from on top of something you could pick up, drag with the right button, with <kbd>Shift</kbd> held, or with two fingers.
 
@@ -81,7 +81,7 @@ A dry garden of raked gravel, moss and stones, in the shade of maples. The rake 
 | <kbd>1</kbd> to <kbd>8</kbd> | Change scene. |
 | <kbd>T</kbd>, <kbd>H</kbd> | Flip the switch, fold the deck. |
 
-The `scene.js` button shows the scene's live parameters. Drag an underlined number to change it.
+The `scene.js` button, `{ }` on a small screen, shows the scene's live parameters. Drag an underlined number to change it.
 
 ## Develop
 
@@ -90,4 +90,4 @@ npm install
 npm run dev
 ```
 
-`npm run build` typechecks and builds to `dist/`. With `npm run preview` running, `npm run capture` takes the sixteen gallery shots into `/tmp/scenes-max-p2-shots/` and fails on any console error, console warning or page error.
+`npm run build` typechecks and builds to `dist/`. With `npm run preview` running, `npm run capture` takes the sixteen gallery shots into `/tmp/scenes-max-p3-shots/` and fails on any console error, console warning or page error.

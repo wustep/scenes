@@ -9,7 +9,7 @@ const SCENES = ['ferro', 'rime', 'calibre', 'spectra', 'medusa', 'nocturne', 've
 
 const arg = (k, d) => process.argv.find((a) => a.startsWith(`--${k}=`))?.slice(k.length + 3) ?? d;
 const base = arg('url', 'http://localhost:4173/');
-const out = arg('out', '/tmp/scenes-max-p2-shots');
+const out = arg('out', '/tmp/scenes-max-p3-shots');
 const wait = Number(arg('wait', 4500));
 const dpr = Number(arg('dpr', 2));
 const only = arg('only', '').split(',').filter(Boolean);

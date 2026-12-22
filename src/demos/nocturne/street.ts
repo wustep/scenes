@@ -129,8 +129,8 @@ vec3 wall(Hit h,vec3 d,float emit){
       if(on>.01&&emit>0.){
         // A room behind the glass: find which of its walls the ray reaches
         vec3 q=vec3((f.x-.5)*1.5,(f.y-.55)*3.1,0.),r=vec3(d.z,d.y,max(abs(d.x),.02)); vec3 lo=vec3(-1.6,-1.45,0.),hi=vec3(1.6,1.25,3.4); vec3 tt=abs((mix(lo,hi,step(0.,r))-q)/(abs(r)+1e-4)); float t=min(tt.x,min(tt.y,tt.z)); vec3 a=q+r*t;
-        float lamp=1./(1.+dot(a-vec3(0.,.95,1.5),a-vec3(0.,.95,1.5))*.55); float up=tt.y<=t&&r.y>0.?1.35:1.; float pic=tt.z<=t?1.-.55*step(abs(a.x-.3),.45)*step(abs(a.y-.1),.35):1.; float cloth=.75+.25*vnoise(vec2(f.x*42.,3.));
-        float blind=hash12(vec2(k)+float(h.i)*13.+h.s*7.); float drape=blind<.35?1.:smoothstep(.26,.30,abs(f.x-.5)); vec3 lit=w.rgb*(.18+1.5*lamp)*up*pic; lit=mix(lit,w.rgb*.55*cloth,drape*.85); room+=lit*emit*on; }
+        float lamp=1./(1.+dot(a-vec3(0.,.95,1.5),a-vec3(0.,.95,1.5))*.55); float up=tt.y<=t&&r.y>0.?1.35:1.; float pic=tt.z<=t?1.-.55*step(abs(a.x-.3),.45)*step(abs(a.y-.1),.35):1.; float cloth=(.45+.55*vnoise(vec2(f.x*30.+.6*sin(f.y*2.),float(k.y)*5.)))*(.30+1.15*exp(-sq((f.x-.46)*3.4)-sq((f.y-.72)*3.6))); // folds, and the lamp behind them
+        float blind=hash12(vec2(k)+float(h.i)*13.+h.s*7.); float drape=blind<.35?1.:smoothstep(.26,.30,abs(f.x-.5)); vec3 lit=w.rgb*(.18+1.5*lamp)*up*pic; lit=mix(lit,w.rgb*.80*cloth,drape*.88); room+=lit*emit*on*(1.-.8*band(f.x-.5,.016,fz/1.5)); }
       c=mix(c,room,in_); 
       // Air conditioners hang under some of the windows
       if(b.z<.5&&hash12(vec2(k)*3.1+float(h.i))<.4){ vec2 a=vec2((f.x-.5)*1.5,(f.y-.16)*3.1); float m=band(a.x,.40,fz)*band(a.y,.27,fy); vec3 ac=vec3(.34)*L*(.75+.4*a.y/.27); ac*=1.-.6*smoothstep(.02,-.02,length(a+vec2(.1,0.))-.2)*(.6+.4*step(.5,fract(a.y*22.))); c=mix(c,ac,m); } }

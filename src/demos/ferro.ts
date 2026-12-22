@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { DISC, NOISE, SHADOW } from '../core/glsl';
-import { Bag, Pass, SkyBake, Spring, SunShadow, clamp, filmLUT, lerp, rng, smooth, type Uniforms } from '../core/gpu';
+import { Bag, Pass, SkyBake, Spring, SunShadow, clamp, filmLUT, lerp, patchPhysical, rng, smooth, type Uniforms } from '../core/gpu';
 import { Orbit } from '../core/orbit';
 import { defaultLook } from '../core/post';
 import type { Demo, DemoContext, PointerInfo } from '../core/types';
@@ -48,7 +48,7 @@ vec3 sky(vec3 d){
     return mix(wall*.85,vec3(6.2,7.2,8.6),e.x*e.y*bars);
   }
   if(k==t.x&&q.x>0.){
-    vec2 w=vec2(p.z,p.y-1.62); vec2 h=vec2(1.72,1.28);
+    vec2 w=vec2(p.z-.55,p.y-1.62); vec2 h=vec2(1.72,1.28);
     vec2 e=smoothstep(h+.03,h-.03,abs(w)); float in_=e.x*e.y;
     float bars=smoothstep(.045,.075,abs(abs(w.x)-.0))*smoothstep(.03,.055,abs(w.y-.32));
     bars*=smoothstep(.03,.055,abs(abs(w.x)-.86));
@@ -176,7 +176,7 @@ vec3 fluid(vec3 P,vec3 N,vec3 V,float march){
   vec3 c=refl*f;
   if(spec>.01){ // most of the surface never faces the sun closely enough to need its shadow
     float Fs=.052+.948*pow(1.-clamp(dot(H,V),0.,1.),5.); c+=uSunCol*spec*mix(vec3(Fs),film*1.5,uFilm)*sunShadow(P,N)*gobo(P); }
-  c+=vec3(.0065,.0046,.0036)*(textureLod(uEnv,N,6.).rgb+uSunCol*.5*max(dot(N,uSun),0.));
+  c+=vec3(.0017,.0013,.0012)*(textureLod(uEnv,N,6.).rgb+uSunCol*.5*max(dot(N,uSun),0.));
   return c;
 }
 `;
@@ -295,7 +295,8 @@ export function createFerro({ renderer, canvas, twist, calm }: DemoContext): Dem
       }
       vec3 orb(vec2 d){
         float rho=length(d),th=3.14159265*rho; vec2 e=rho>1e-5?d/rho:vec2(1.,0.); vec3 n=vec3(sin(th)*e.x,cos(th),sin(th)*e.y); float h=0.;
-        for(int k=0;k<${PER_CELL / 4};k++){ ivec4 c=cell(k,1); for(int j=0;j<4;j++){ if(c[j]==255) break; vec4 s=texelFetch(uSites,ivec2(c[j],1),0); vec3 q=n-s.xyz; h+=cone(dot(q,q),s.w,.225); } if(c.w==255) break; }
+        for(int k=0;k<${PER_CELL / 4};k++){ ivec4 c=cell(k,1); for(int j=0;j<4;j++){ if(c[j]==255) break; vec4 s=texelFetch(uSites,ivec2(c[j],1),0); vec3 q=n-s.xyz; float f=cone(dot(q,q),s.w,.265); h+=f*f; } if(c.w==255) break; }
+        h=sqrt(h); // close neighbours share a valley and don't pile up into a ridge
         // The body takes the shape of whatever field is holding it
         float r=uBody.x+uBody.y*n.y*n.y+uBody.z*n.x*n.x+h+.012*sin(n.y*5.+uTime*1.1)+.01*sin(n.x*4.-uTime*.9);
         return uOrb+n*r-uLag*(h*1.1+.05);
@@ -474,7 +475,7 @@ export function createFerro({ renderer, canvas, twist, calm }: DemoContext): Dem
   for (let i = 0; i <= 10; i++) prof.push([1.948 + 0.04 * Math.cos((i / 10) * Math.PI), 0.42 + 0.04 * Math.sin((i / 10) * Math.PI)]);
   for (let i = 0; i <= 6; i++) prof.push([1.908 - 0.05 * (1 - Math.cos((i / 6) * 1.5708)), 0.14 - 0.05 * Math.sin((i / 6) * 1.5708)]);
   prof.push([0, 0.09]);
-  const glass = new THREE.MeshPhysicalMaterial({
+  const clear = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     roughness: 0,
     metalness: 0,
@@ -487,9 +488,18 @@ export function createFerro({ renderer, canvas, twist, calm }: DemoContext): Dem
     attenuationDistance: 0.9,
     side: THREE.DoubleSide,
   });
+  // What has dried on the bottom takes the shine off it, here more than there
+  const glass = patchPhysical(clear, {
+    key: 'ferro-dish',
+    uniforms: { uT: U.uT },
+    pars: `${NOISE} uniform float uT;
+      float shine(){ if(uT<.2||vOPos.y>.1||abs(vONrm.y)<.9) return 1.; return mix(1.,.05+.20*smoothstep(.58,.30,fbm(vWPos.xz*2.6+4.)),smoothstep(.2,.8,uT)); }`,
+    radiance: 'getIBLRadiance( geometryViewDir, geometryNormal, material.roughness )*shine()',
+  });
   const dish = new THREE.Mesh(new THREE.LatheGeometry(prof.map(([x, y]) => new THREE.Vector2(x, y)), 192), glass);
   scene.add(dish);
   const sun = new THREE.DirectionalLight(0xffffff, 1);
+  sun.layers.enable(1); // or three builds everything in the reflection a second time, for want of a light
   scene.add(sun, sun.target);
 
   // Magnet: nickel-plated, with a live reflection of the liquid below it
@@ -544,7 +554,7 @@ export function createFerro({ renderer, canvas, twist, calm }: DemoContext): Dem
   scene.add(magnet);
 
   // Casters
-  const casters = new THREE.Scene();
+  const casters = bag.wing();
   const depthOnly = (vertex: string, u: Uniforms = {}) =>
     new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: vertex, fragmentShader: 'precision highp float; out vec4 o; void main(){ o=vec4(1.); }', uniforms: u, side: THREE.DoubleSide, colorWrite: false });
   const fluidCaster = new THREE.Mesh(gridLo, depthOnly(GRID_VERT, { uPos }));
@@ -598,15 +608,15 @@ export function createFerro({ renderer, canvas, twist, calm }: DemoContext): Dem
     const y = 1 - (2 * i + 1) / SITES;
     dirs.push(new THREE.Vector3(Math.cos(a) * Math.sqrt(1 - y * y), y, Math.sin(a) * Math.sqrt(1 - y * y)).add(push.set(rand() - 0.5, rand() - 0.5, rand() - 0.5).multiplyScalar(0.22)).normalize());
   }
-  // Let the urchin's spikes push each other apart, so they pack like liquid and not like a lattice.
-  for (let n = 0; n < 60; n++)
+  // Let the urchin's spikes push each other apart, hardest when they are close, until most of them have six neighbours
+  for (let n = 0; n < 120; n++)
     for (const a of dirs) {
       push.set(0, 0, 0);
       for (const b of dirs) {
         const d2 = a.distanceToSquared(b);
-        if (d2 > 1e-9 && d2 < 0.25) push.addScaledVector(a, 1 / d2).addScaledVector(b, -1 / d2);
+        if (d2 > 1e-9 && d2 < 0.2) push.addScaledVector(a, 1 / (d2 * d2)).addScaledVector(b, -1 / (d2 * d2));
       }
-      a.addScaledVector(push, 0.0006).normalize();
+      a.add(push.multiplyScalar(0.00004).clampLength(0, 0.03)).normalize();
     }
 
   const mag = new THREE.Vector3(0.42, state.height, 0.1);
@@ -876,7 +886,7 @@ export function createFerro({ renderer, canvas, twist, calm }: DemoContext): Dem
       if (!orb) continue;
       o += CELLS * CELLS * (PER_CELL / 4) * 4;
       m = 0;
-      const reach = (k.a + 0.228) ** 2;
+      const reach = (k.a + 0.268) ** 2;
       for (let i = 0; i < SITES && m < PER_CELL; i++) if (dirs[i].distanceToSquared(k.n) < reach) cellData[o + m++] = i;
       if (m < PER_CELL) cellData[o + m] = cellData[o + (m | 3)] = 255;
     }

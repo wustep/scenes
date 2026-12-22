@@ -7,7 +7,7 @@ import { SIDE, cast, type Weather } from './cloth';
 import { FINE, createDrape } from './drape';
 import { Loom } from './loom';
 import { FOOT, MUSE, carve } from './muse';
-import { ROOM, WEAVES, WORLD, quarry } from './stuff';
+import { BLUR, ROOM, WEAVES, WORLD, quarry } from './stuff';
 
 /*
  * A veil over a sleeping face, in a dark room with one window.
@@ -33,12 +33,13 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
     yawRange: 0.95,
     pitchRange: [-0.06, 0.55],
     radiusRange: [4.2, 11.5],
+    span: 0.74,
   });
   const look = defaultLook({ exposure: 1.05, aperture: 0.016, maxBlur: 0.012, bloom: 0.035, ao: 0.85, aoRadius: 0.42, vignette: 0.75, grain: 0.024, contrast: 1.42, saturation: 1.26 });
   look.shadowTint.setRGB(1.02, 0.99, 0.965);
   look.highTint.setRGB(1.0, 0.995, 0.985);
 
-  const state = { azimuth: -1.3, windX: 0, windZ: -2.5, cling: 0.6, weight: 1, sheen: 1, weave: 0 };
+  const state = { azimuth: -1.12, windX: 0, windZ: -2.5, cling: 0.6, weight: 1, sheen: 1, weave: 0 };
 
   const muse = carve(renderer, bag);
   const drape = createDrape(bag, muse, PLINTH);
@@ -53,6 +54,8 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
     uTone: { value: new THREE.Color(1, 1, 1) },
     uTime: { value: 0 },
     uEnv: { value: null },
+    uSoft: { value: null },
+    uDull: { value: null },
     uDye: { value: vec3(WEAVES[0].dye) },
     uWeft: { value: vec3(WEAVES[0].weft) },
     uFuzz: { value: vec3(WEAVES[0].fuzz) },
@@ -65,13 +68,18 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
     uCloud: { value: vec3(WEAVES[0].stone.cloud) },
     uVein: { value: vec3(WEAVES[0].stone.vein) },
     uCut: { value: new THREE.Vector4(...WEAVES[0].stone.cut) },
+    uAt: { value: vec3(WEAVES[0].stone.at) },
     uThick: { value: WEAVES[0].thick },
     uPos: { value: null },
     uNrm: { value: null },
     uTurn: { value: 0 },
   };
   const room = bag.add(new SkyBake(renderer, ROOM, { uSun: U.uSun, uTone: U.uTone }, 256));
+  const soft = bag.add(new SkyBake(renderer, BLUR, { uRoom: { value: room.cube.texture }, uLobe: { value: 0.17 } }, 64));
+  const dull = bag.add(new SkyBake(renderer, BLUR, { uRoom: { value: room.cube.texture }, uLobe: { value: 0 } }, 16));
   U.uEnv.value = room.cube.texture;
+  U.uSoft.value = soft.cube.texture;
+  U.uDull.value = dull.cube.texture;
 
   const material = (vertexShader: string, fragment: string, extra: Uniforms = {}, opts: Partial<THREE.ShaderMaterialParameters> = {}) =>
     new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader, fragmentShader: WORLD + fragment, uniforms: { ...U, ...extra }, ...opts });
@@ -92,7 +100,7 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
       float s=vS.x,polish=1.,m=step(.5,s); vec3 c=vec3(0.); if(s>.002&&s<.998){ float n=.72*fbm(vP*3.1+4.)+.25*(1.-abs(2.*fbm(vP*2.2)-1.)); m=smoothstep(n-.04,n+.06,s*1.12-.06); }
       if(m<.999){ c=woven(vP,N,T,V,vUv,hollow);
         if(band>.01){ vec3 B=cross(N,T); float tw=.5+.5*sin((e.x<e.y?vUv.y:vUv.x)*2600.); vec3 H=normalize(uSun+V); float sh=sunShadow(vP,N)*gobo(vP),nl=max(dot(N,uSun),0.); vec3 g=uHem*(uSunCol*sh*nl*(.25+2.4*pow(max(dot(N,H),0.),18.))+env(reflect(-V,N),4.4)*1.5+irr(N))*(.55+.6*tw); c=mix(c,g,clamp(band,0.,1.)*.92); } }
-      if(m>.001){ vec3 alb=veined(vP,polish); alb*=1.-.10*clamp(band,0.,1.); vec3 k=marble(vP,N,V,alb,polish,hollow,true); float rim=m*(1.-m)*4.; c=mix(c,k,m)+rim*vec3(.55,.40,.24)*(.25+gobo(vP)); }
+      if(m>.001){ vec3 alb=veined(vP+uAt,polish); alb*=1.-.10*clamp(band,0.,1.); vec3 k=marble(vP,N,V,alb,polish,hollow,true); float rim=m*(1.-m)*4.; c=mix(c,k,m)+rim*vec3(.55,.40,.24)*(.25+gobo(vP)); }
       o=vec4(c,1.); }`);
   const sheet = new THREE.Mesh(drape.geometry, sheetMat);
   sheet.frustumCulled = false;
@@ -128,11 +136,11 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
         float e=.02; vec2 q=vec2(p.x*3.4+mid*3.,p.y*4.4+big*4.); vec3 N=normalize(vec3((fbm(q+vec2(e*3.,0.))-tr)*-.35,(fbm(q+vec2(0.,e*3.))-tr)*-.35,.22)); float nl=max(dot(N,uSun),0.); float sh=sunShadow(vP,vec3(0.,0.,1.)); 
         // The next window along throws its own patch on the wall, on whichever side the bust is dark
         float sx=uSun.x<0.?-1.:1.,k=clamp(uSun.y/(abs(uSun.x)+.05),0.,1.1)*sx; vec2 w=vec2(p.x+sx*1.72,0.); w.y=p.y+.10-k*w.x; vec2 ed=smoothstep(vec2(1.02,1.42),vec2(.86,1.22),abs(w)); float pane=ed.x*ed.y*(1.-.75*exp(-sq(w.x/.07)))*(1.-.75*exp(-sq((w.y-.38)/.07)))*(.62+.38*smoothstep(-1.4,1.2,w.y))*smoothstep(.12,.5,abs(uSun.x));
-        vec3 c=alb*(uSunCol*(gobo(vP)*sh*nl+pane*.62*(.8+.4*tr)*max(N.z,0.))+irr(vec3(0.,0.,1.))*vec3(1.05,.95,.85)*.95*(.55+.45*smoothstep(-3.5,2.5,vP.y))); o=vec4(c,1.); }`),
+        vec3 c=alb*(uSunCol*(gobo(vP)*sh*nl+pane*.62*(.8+.4*tr)*max(N.z,0.))+irr(vec3(0.,0.,1.))*vec3(1.05,.95,.85)*1.2*(.55+.45*smoothstep(-3.5,2.5,vP.y))); o=vec4(c,1.); }`),
   );
   scene.add(wall);
 
-  const casters = new THREE.Scene();
+  const casters = bag.wing();
   const plain = bag.add(new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide }));
   const casterSheet = new THREE.Mesh(drape.shell, bag.add(new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, side: THREE.DoubleSide, colorWrite: false, uniforms: { uPos: U.uPos }, vertexShader: 'precision highp sampler2D; uniform sampler2D uPos; void main(){ gl_Position=projectionMatrix*viewMatrix*vec4(texelFetch(uPos,ivec2(position.xy),0).xyz,1.); }', fragmentShader: 'out highp vec4 o; void main(){ o=vec4(1.); }' })));
   casterSheet.frustumCulled = false;
@@ -162,6 +170,7 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
     to('uCloud', w.stone.cloud);
     to('uVein', w.stone.vein);
     to('uCut', w.stone.cut);
+    to('uAt', w.stone.at);
     U.uThick.value = lerp(U.uThick.value, w.thick, k);
     crease.set(lerp(crease.x, w.crease[0], k), lerp(crease.y, w.crease[1], k), lerp(crease.z, w.crease[2], k), state.cling);
     for (const key of ['bend', 'fold', 'shear', 'air', 'friction'] as const) now[key] = lerp(now[key], w[key], k);
@@ -177,7 +186,7 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
     shadow.aim(U.uSun.value as THREE.Vector3, new THREE.Vector3(0, -0.8, -0.2));
     if (state.azimuth === baked) return;
     baked = state.azimuth;
-    room.faces();
+    [room, soft, dull].forEach((r) => r.faces());
   };
 
   // ---- Hands

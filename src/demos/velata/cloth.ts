@@ -16,6 +16,9 @@ const COUNT = N * N;
 const REST = SIDE / (N - 1);
 const SUB = 8;
 const TOUCH = 0.026; // how far off the bust the threads lie
+const APART = REST * 0.9; // and off each other
+const TURN = 0.16; // the way the head is turned
+const MEMORY = 0.004; // how readily it goes back to its folds, for as long as it is on the head and nobody is holding it
 const MID = (N >> 1) * N + (N >> 1);
 const corner = (n: number) => (n & 2 ? COUNT - N : 0) + (n & 1 ? N - 1 : 0);
 const ease = (t: number) => t * t * (3 - 2 * t);
@@ -65,6 +68,8 @@ export class Cloth {
   private readonly start = new Int32Array(8193);
   private readonly cell = new Int32Array(COUNT);
   private readonly order = new Int32Array(COUNT);
+  private readonly pairs = new Int32Array(120000); // two by two, those that may touch in this frame
+  private met = 0;
   private grip: { i: Int32Array; k: Float32Array; o: Float32Array } | null = null;
   private readonly hand = [0, 0, 0];
   private lifted = false;
@@ -105,47 +110,43 @@ export class Cloth {
 
   /** Spread out above the head, or already hanging from it. */
   lay(hanging = false) {
-    const turn = 0.16; // the way the head is turned
     const shift = hanging ? -0.18 : -0.05;
-    const c = Math.cos(turn);
-    const s = Math.sin(turn);
-    const flutes = 30;
+    const flutes = 48;
     const { x, v } = this;
     for (let j = 0, a = 0; j < N; j++) for (let i = 0; i < N; i++, a++) {
       const px = (i / (N - 1) - 0.5) * SIDE;
       const pz = (j / (N - 1) - 0.5) * SIDE;
-      const qx = px * c - pz * s;
-      const qz = px * s + pz * c;
       const o = a * 4;
       if (hanging) {
         const r = Math.hypot(px, pz) + 1e-6;
-        const t = Math.atan2(px, pz); // from the middle of the face
+        const t = Math.atan2(px, pz) + TURN; // from the middle of the face
         const arc = Math.min(r / 0.56, 1.5);
         const fall = Math.max(0, r - 0.84);
         // Drawn smooth from temple to temple, as far as there is cloth for it, and gathered behind the ears.
         // What is left over there goes into flutes, just deep enough to use it up.
-        const draw = Math.min(0.4, ((arc + 1e-4) / Math.sin(arc + 1e-4) - 1) * 0.42 + fall * 0.34);
+        const draw = Math.min(0.48, ((arc + 1e-4) / Math.sin(arc + 1e-4) - 1) * 0.5 + fall * 0.41);
         const to = t + draw * Math.sin(2 * t);
         const wide = 0.56 * Math.sin(arc) + fall * (0.1 + 0.2 * Math.sin(to) ** 2);
         const left = Math.sqrt(Math.max(0, r * r - (wide * (1 + 2 * draw * Math.cos(2 * t))) ** 2));
-        const out = wide + left * (1.27 / flutes) * Math.min(1, fall * 2) * Math.sin(t * flutes + 1.3 * Math.sin(t * 3 + 1));
-        x[o] = Math.sin(to - turn) * out;
+        const out = wide + left * (1.27 / flutes) * Math.min(1, fall * 2) * Math.sin(t * flutes + 1.3 * Math.sin(t * 3 + 1.6));
+        x[o] = Math.sin(to - TURN) * out;
         x[o + 1] = 0.12 + 0.56 * Math.cos(arc) - fall;
-        x[o + 2] = Math.cos(to - turn) * out + shift;
+        x[o + 2] = Math.cos(to - TURN) * out + shift;
       } else {
-        x[o] = qx;
+        x[o] = px;
         x[o + 1] = 1.02 + 0.03 * Math.sin(px * 3.1 + 1) * Math.sin(pz * 2.7) - 0.03 * (px * px + pz * pz);
-        x[o + 2] = qz + shift;
+        x[o + 2] = pz + shift;
       }
     }
     v.fill(0);
     this.fell = hanging ? 9 : 0;
   }
 
-  /** Hang it on the head, smooth it over the face, and leave it alone until it is still. */
+  /** Hang it on the head, smooth it over the face, and leave it alone until it is still.
+   *  It is let down gently, or the folds have no time to get out of each other's way. */
   hang(cloth: Fabric, air: Weather) {
     this.lay(true);
-    for (let i = 0; i < 110; i++) this.step(1 / 50, i / 50, cloth, i < 60 ? { ...air, x: 0, z: -6, cling: 0.5 } : air);
+    for (let i = 0; i < 110; i++) this.step(1 / 50, i / 50, cloth, i < 60 ? { ...air, x: 0, z: -6, cling: 0.5, gravity: air.gravity * (0.25 + i / 80) } : air);
     this.pose = this.x.slice();
   }
 
@@ -336,12 +337,16 @@ export class Cloth {
     this.hoist(dt);
     this.fell += dt;
     const lead = 0.03 * ease(clamp((this.fell - 0.25) / 1.1)) * (1 - ease(clamp((this.fell - 1.7) / 0.6)));
-    const { x, p, v, w, f, hand, a0, a1, b0, b1 } = this;
+    const { x, p, v, w, f, hand, a0, a1, b0, b1, pose } = this;
+    const slid = pose ? Math.hypot(x[MID * 4] - pose[MID * 4], x[MID * 4 + 1] - pose[MID * 4 + 1], x[MID * 4 + 2] - pose[MID * 4 + 2]) : 9;
+    const recall = lead > 0 ? lead : this.grip || this.lifted || this.open > 0 ? 0 : MEMORY * ease(clamp(1.6 - slid * 4));
     const h = dt / SUB;
     this.breeze(time, cloth, air);
     const g = air.gravity;
     const damp = Math.pow(0.55, h);
     const raise = this.lifted ? 0.3 : 0.3 * Math.min(1, (1 - this.open) * 4);
+    // While it is being led, one fold may slip past another to where it belongs
+    if (lead === 0) this.meet();
     for (let s = 0; s < SUB; s++) {
       for (let j = b0; j <= b1; j++) for (let a = j * N + a0, q = a * 4, e = j * N + a1; a <= e; a++, q += 4) {
         const px = (p[q] = x[q]), py = (p[q + 1] = x[q + 1]), pz = (p[q + 2] = x[q + 2]);
@@ -350,7 +355,7 @@ export class Cloth {
         x[q + 1] = py + (v[q + 1] + (f[q + 1] - g) * h) * damp * h;
         x[q + 2] = pz + (v[q + 2] + f[q + 2] * h) * damp * h;
       }
-      if (lead > 0) this.follow(lead);
+      if (recall > 0) this.follow(recall);
       // Sweeping one way and then the other carries a pull across the whole cloth in a single pass
       const back = (s & 1) === 1;
       if (s & 1) {
@@ -388,8 +393,7 @@ export class Cloth {
         x[q + 2] += (b * REST * 0.6 - 0.05 - x[q + 2]) * 0.02;
       }
       this.collide((s & 3) === 0, cloth.friction, air.cling);
-      // While it is being led, one fold may slip past another to where it belongs
-      if (s === SUB - 1 && lead === 0) this.apart();
+      if (lead === 0) this.apart();
       const i = 1 / h;
       for (let j = b0; j <= b1; j++) for (let q = (j * N + a0) * 4, e = (j * N + a1) * 4; q <= e; q += 4) {
         v[q] = (x[q] - p[q]) * i;
@@ -548,11 +552,12 @@ export class Cloth {
     }
   }
 
-  /** Keep the cloth from passing through itself: sort it into cells, then look in the eight nearest. */
-  private apart() {
-    const { x, w, start, cell, order, a0, a1, b0, b1 } = this;
-    const gap = REST * 0.9;
-    const inv = 0.5 / gap;
+  /** Who is close enough to touch this frame? Sort the cloth into cells, then look in the eight nearest. */
+  private meet() {
+    const { x, w, start, cell, order, pairs, a0, a1, b0, b1 } = this;
+    const reach = APART * 1.35;
+    const inv = 0.5 / reach;
+    let met = 0;
     start.fill(0);
     for (let j = b0; j <= b1; j++) for (let a = j * N + a0, q = a * 4, e = j * N + a1; a <= e; a++, q += 4) {
       const c = ((Math.imul(Math.floor(x[q] * inv), 73856093) ^ Math.imul(Math.floor(x[q + 1] * inv), 19349663) ^ Math.imul(Math.floor(x[q + 2] * inv), 83492791)) >>> 0) & 8191;
@@ -562,33 +567,46 @@ export class Cloth {
     for (let c = 0, s = 0; c <= 8192; c++) start[c] = s += start[c];
     for (let j = b0; j <= b1; j++) for (let a = j * N + a0, e = j * N + a1; a <= e; a++) order[--start[cell[a]]] = a;
     for (let j = b0; j <= b1; j++) for (let i = a0, a = j * N + a0, q = a * 4; i <= a1; i++, a++, q += 4) {
-      const cx = Math.floor(x[q] * inv - 0.5), cy = Math.floor(x[q + 1] * inv - 0.5), cz = Math.floor(x[q + 2] * inv - 0.5);
-      const wa = w[a];
+      const px = x[q], py = x[q + 1], pz = x[q + 2];
+      const cx = Math.floor(px * inv - 0.5), cy = Math.floor(py * inv - 0.5), cz = Math.floor(pz * inv - 0.5);
       for (let k = 0; k < 8; k++) {
         const c = ((Math.imul(cx + (k & 1), 73856093) ^ Math.imul(cy + ((k >> 1) & 1), 19349663) ^ Math.imul(cz + (k >> 2), 83492791)) >>> 0) & 8191;
         for (let n = start[c], m = start[c + 1]; n < m; n++) {
           const b = order[n];
           if (b >= a) continue;
           const o = b * 4;
-          const dx = x[q] - x[o];
-          if (dx > gap || dx < -gap) continue;
-          const dy = x[q + 1] - x[o + 1], dz = x[q + 2] - x[o + 2];
-          const l2 = dx * dx + dy * dy + dz * dz;
-          if (l2 >= gap * gap || l2 < 1e-12) continue;
+          const dx = px - x[o];
+          if (dx > reach || dx < -reach) continue;
+          const dy = py - x[o + 1], dz = pz - x[o + 2];
+          if (dx * dx + dy * dy + dz * dz >= reach * reach) continue;
           const bj = (b / N) | 0;
-          if (Math.abs(i - (b - bj * N)) + (j - bj) < 3) continue;
-          const s = wa + w[b];
-          if (s === 0) continue;
-          const l = Math.sqrt(l2);
-          const t = ((gap - l) * 0.5) / (l * s);
-          x[q] += dx * t * wa;
-          x[q + 1] += dy * t * wa;
-          x[q + 2] += dz * t * wa;
-          x[o] -= dx * t * w[b];
-          x[o + 1] -= dy * t * w[b];
-          x[o + 2] -= dz * t * w[b];
+          if (Math.abs(i - (b - bj * N)) + (j - bj) < 3 || w[a] + w[b] === 0 || met >= pairs.length) continue;
+          pairs[met++] = a;
+          pairs[met++] = b;
         }
       }
+    }
+    this.met = met;
+  }
+
+  /** Keep the cloth from passing through itself. */
+  private apart() {
+    const { x, w, pairs, met } = this;
+    for (let n = 0; n < met; n += 2) {
+      const a = pairs[n], b = pairs[n + 1];
+      const q = a * 4, o = b * 4;
+      const dx = x[q] - x[o], dy = x[q + 1] - x[o + 1], dz = x[q + 2] - x[o + 2];
+      const l2 = dx * dx + dy * dy + dz * dz;
+      if (l2 >= APART * APART || l2 < 1e-12) continue;
+      const l = Math.sqrt(l2);
+      const t = ((APART - l) * 0.5) / (l * (w[a] + w[b]));
+      const ta = t * w[a], tb = t * w[b];
+      x[q] += dx * ta;
+      x[q + 1] += dy * ta;
+      x[q + 2] += dz * ta;
+      x[o] -= dx * tb;
+      x[o + 1] -= dy * tb;
+      x[o + 2] -= dz * tb;
     }
   }
 

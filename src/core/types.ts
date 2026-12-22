@@ -94,6 +94,8 @@ export interface Demo {
   /** Drawn sharp, after depth of field. For transparent subjects at the focal plane. */
   overlay?: THREE.Scene;
   camera: THREE.PerspectiveCamera;
+  /** Fills the frame from edge to edge, so there is nothing to lift out from behind the deck. */
+  bleed?: boolean;
   look: Look;
   modes: Mode[];
   controls: Control[];

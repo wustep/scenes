@@ -44,6 +44,8 @@ vec3 sky(vec3 d){
   c+=vec3(.80,.90,1.)*card(d,normalize(vec3(.62,.36,-.80)),vec2(.045,.50),.012)*8.5;
   c+=vec3(1.,.76,.52)*card(d,normalize(vec3(-.90,.32,-.38)),vec2(.07,.38),.02)*5.;
   c+=vec3(.55,.72,1.)*card(d,normalize(vec3(.30,.55,.80)),vec2(.42,.06),.02)*1.6;
+  // A long low strip behind the bench, so that black things have edges
+  c+=vec3(.46,.66,1.)*smoothstep(1.35,.55,abs(atan(d.x,-d.z)))*smoothstep(.12,.20,d.y)*smoothstep(.52,.36,d.y)*(.24+.34*exp(-sq(atan(d.x,-d.z)-.35)*3.));
   return c*uDim+vec3(0.);
 }`;
 
@@ -96,7 +98,8 @@ vec3 board(vec3 p,vec3 V,bool full){
   vec3 base=mix(vec3(.016,.0168,.019),vec3(.030,.031,.035),wear)*(1.+.9*sink);
   vec3 near=spill(p,vec3(0.));
   vec3 col=base*(uSunCol*sh*max(dot(n,uSun),0.)+near*3.2);
-  col+=F*(textureLod(uEnv,R,3.4).rgb*mix(.35,1.,sh)*1.0+streak(p,R,rough,full?ign(gl_FragCoord.xy):.5)*SCAT*(1.+1.4*sink));
+  vec3 lamps=textureLod(uEnv,R,4.2).rgb; lamps*=1.4/(1.+1.2*max(lamps.r,max(lamps.g,lamps.b))); // a rough bench spreads a bright lamp out until it's a sheen
+  col+=F*(lamps*mix(.35,1.,sh)+streak(p,R,rough,full?ign(gl_FragCoord.xy):.5)*SCAT*(1.+1.4*sink));
   col+=near*.010*(1.+grain*1.5)+lightAt(q,2.6)*.006;
   if(full){ // Dust finds the light before anything else does
     vec2 g=q*64.; vec2 gi=floor(g); vec3 h=hash32(gi); float d=length(fract(g)-.2-.6*h.xy); float mote=step(.93,h.z)*smoothstep(.11+px*50.,.0,d);
@@ -270,7 +273,7 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  const ribbonScene = new THREE.Scene();
+  const ribbonScene = bag.wing();
   const ribbonMesh = new THREE.Mesh(ribbonGeo, ribbonMat);
   ribbonMesh.frustumCulled = false;
   ribbonScene.add(ribbonMesh);
@@ -320,6 +323,8 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
       final: BEAMLIT,
     });
   const black = metal([0.028, 0.029, 0.032], 0.42, 0.35);
+  // Frames are black too, but their corners are cut after they are blacked, which leaves a line of bare metal
+  const frame = metal([0.028, 0.029, 0.032], 0.42, 0.35, 'float cx=abs(vONrm.x),cut=smoothstep(.2,.4,cx)*smoothstep(.98,.9,cx); diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.60,.62,.66),cut); metalnessFactor=mix(metalnessFactor,1.,cut); roughnessFactor=mix(roughnessFactor,.34,cut);', 'frame');
   const steel = metal([0.62, 0.63, 0.65], 0.2);
   const brass = metal([0.83, 0.6, 0.27], 0.2);
   const rubber = metal([0.012, 0.012, 0.013], 0.7, 0);
@@ -429,7 +434,7 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
 
   optic('mirror', 0.62, 1.1, 0.35, 0.7, [flat(MIRROR, 0.05, -0.56, 0.05, 0.56), flat(BLACK, -0.07, -0.6, -0.07, 0.6), flat(BLACK, -0.07, -0.6, 0.05, -0.6), flat(BLACK, -0.07, 0.6, 0.05, 0.6), flat(BLACK, 0.05, -0.6, 0.05, -0.56), flat(BLACK, 0.05, 0.56, 0.05, 0.6)], (node, hot) => {
     stage(node, hot, 0.62, 0);
-    put(node, upright(rect(0.2, 1.04, -0.6, 0.6, 0.05), -0.07, 0.04, 0.014), black);
+    put(node, upright(rect(0.2, 1.04, -0.6, 0.6, 0.05), -0.07, 0.04, 0.016), frame);
     put(node, upright(rect(0.24, 1.0, -0.56, 0.56, 0.035), 0.038, 0.05, 0.004), raw(PLAIN, `${HEAD} in vec3 vP,vN,vO; out vec4 o; void main(){ vec3 V=normalize(cameraPosition-vP),N=normalize(vN); vec3 R=reflect(-V,N); float j=ign(gl_FragCoord.xy);
       vec3 c; if(R.y<-1e-3){ float t=vP.y/-R.y; vec3 h=vP+R*t; c=board(h,-R,false)*edgeFade(h.xz)+beamRay(vP,R,t,j)*SCAT*uHaze; } else c=textureLod(uEnv,R,0.).rgb+beamRay(vP,R,6.,j)*SCAT*uHaze;
       c=c*vec3(.93,.95,.96)+lightAt(vP.xz+N.xz*.012,.5)*sheet(vP.y)*.10; o=vec4(c,1.); }`));
@@ -447,19 +452,19 @@ export function createSpectra({ renderer, canvas, twist, calm }: DemoContext): D
     for (const s of [-1, 1]) {
       const z0 = s > 0 ? 0.12 : -0.86;
       const z1 = s > 0 ? 0.86 : -0.12;
-      put(node, upright(rect(0.2, 1.0, z0, z1, 0.03), -0.022, 0.022, 0.01), black);
+      put(node, upright(rect(0.2, 1.0, z0, z1, 0.03), -0.026, 0.026, 0.014), frame);
       // Steel jaws, ground to an edge
       const jaw: P2[] = [[-0.014, s * 0.2], [0.014, s * 0.2], [0.014, s * (GAP + 0.03)], [0, s * GAP], [-0.014, s * (GAP + 0.03)]];
       put(node, extrude([ccw(outline(jaw))], 0.26, 0.92, 0.004), steel);
       for (const y of [0.34, 0.84]) put(node, new THREE.CylinderGeometry(0.018, 0.018, 0.012, 20).rotateZ(Math.PI / 2).translate(-0.024, y, s * 0.24), brass);
     }
-    put(node, upright(rect(0.93, 1.0, -0.14, 0.14, 0.01), -0.024, 0.024, 0.008), black);
-    put(node, upright(rect(0.2, 0.25, -0.14, 0.14, 0.01), -0.024, 0.024, 0.008), black);
+    put(node, upright(rect(0.93, 1.0, -0.14, 0.14, 0.01), -0.024, 0.024, 0.008), frame);
+    put(node, upright(rect(0.2, 0.25, -0.14, 0.14, 0.01), -0.024, 0.024, 0.008), frame);
   });
 
   optic('comb', 0.62, 1.05, 0.32, 0.62, [flat(GRATING, 0, -0.44, 0, 0.44), flat(BLACK, 0, 0.44, 0, 0.55), flat(BLACK, 0, -0.55, 0, -0.44)], (node, hot) => {
     stage(node, hot, 0.62, 0);
-    put(node, extrude([ccw(rect(0.2, 1.0, -0.55, 0.55, 0.05)), [...ccw(rect(0.29, 0.91, -0.44, 0.44, 0.02))].reverse()], -0.035, 0.035, 0.012).rotateZ(-Math.PI / 2), black);
+    put(node, extrude([ccw(rect(0.2, 1.0, -0.55, 0.55, 0.05)), [...ccw(rect(0.29, 0.91, -0.44, 0.44, 0.02))].reverse()], -0.035, 0.035, 0.015).rotateZ(-Math.PI / 2), frame);
     // Fine grooves throw a different colour at every angle
     put(node, upright(rect(0.29, 0.91, -0.44, 0.44, 0.02), -0.008, 0.008, 0), raw(PLAIN, `${HEAD} uniform vec4 uPose; in vec3 vP,vN,vO; out vec4 o; void main(){ vec3 V=normalize(cameraPosition-vP),N=normalize(vN); if(dot(N,V)<0.) N=-N; vec3 T=vec3(-uPose.w,0.,uPose.z); vec3 R=reflect(-V,N); float j=ign(gl_FragCoord.xy);
       vec3 c=vec3(0.); vec3 L1=normalize(vec3(-.35,.95,-.42)),L2=normalize(vec3(.62,.34,-.80)); for(int i=0;i<2;i++){ vec3 L=i==0?L1:L2; float s=abs(dot(T,L+V))*1.667; for(int m=1;m<4;m++){ float um=s/float(m); vec3 k=vec3(um)-vec3(.62,.54,.45); c+=exp(-k*k*420.)*(i==0?.005:.013); } }

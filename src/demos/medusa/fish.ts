@@ -8,7 +8,7 @@ import type { Sparks } from './sparks';
  * Nobody leads it. Each fish minds the ones around it: not too close, going the same
  * way, not left behind. Fright is catching, so a hand put in at one side runs through
  * all of them. Their flanks are upright mirrors, which hides them in open water until
- * they turn. In the dark they are lanternfish, and carry their own lights.
+ * one rolls over and flashes. In the dark they are lanternfish, and carry their own lights.
  */
 
 export const FISH = 230;
@@ -57,6 +57,18 @@ function body() {
   return g;
 }
 
+/** Where a fish means to be when the shoal has got this far: round behind the jellyfish and back, more or less.
+ *  They are strung out, so that they pass rather than arrive. */
+function berth(lead: number, own: number, to: THREE.Vector3) {
+  const back = (own * 13.7) % 1;
+  const a = lead - 1.15 * back;
+  const wide = 1 - 0.55 * Math.abs(back * 2 - 1);
+  const off = (((own * 7.1) % 1) - 0.5) * 1.1 * wide;
+  return to.set(0.1 + (3.3 + off) * Math.cos(a), -0.1 + 0.95 * Math.sin(a * 1.7 + 0.9) + (own - 0.5) * 1.5 * wide, -0.35 + (2.0 + off) * Math.sin(a));
+}
+const PACE = 0.17; // how fast the shoal goes round
+const START = -2.5;
+
 export class Shoal {
   /** The ones behind the jellyfish, and the ones in front. It is transparent, so they can't be drawn at one go. */
   readonly meshes: THREE.Mesh[];
@@ -76,11 +88,16 @@ export class Shoal {
   constructor(bag: Bag, make: Make, water: string, split: THREE.IUniform) {
     const g = bag.add(body());
     const rand = rng(77);
+    const here = new THREE.Vector3();
+    const next = new THREE.Vector3();
     for (let i = 0; i < FISH; i++) {
-      this.p.set([-3 + (rand() - 0.5) * 2, 0.3 + (rand() - 0.5) * 1.2, -1.8 + (rand() - 0.5) * 1.2, 0.17 + 0.1 * rand() ** 1.5], i * 4);
-      this.f.set([1, 0, 0, rand() * 6.28], i * 4);
-      this.w.set([0, 0, 0, rand()], i * 4);
-      this.v.set([0.6, 0, 0], i * 3);
+      const own = rand();
+      berth(START, own, here);
+      berth(START + 0.05, own, next).sub(here).normalize();
+      this.p.set([here.x, here.y, here.z, 0.15 + 0.14 * rand() ** 1.7], i * 4);
+      this.f.set([next.x, next.y, next.z, rand() * 6.28], i * 4);
+      this.w.set([0, 0, 0, own], i * 4);
+      this.v.set([next.x * 0.6, next.y * 0.6, next.z * 0.6], i * 3);
     }
     this.attrs = [this.p, this.f, this.w].map((a, i) => {
       const at = new THREE.InstancedBufferAttribute(a, 4);
@@ -109,14 +126,15 @@ export class Shoal {
           float back=smoothstep(.30,.72,h)*(1.-fin),belly=smoothstep(-.45,-.9,h); vec3 M=normalize(mix(N,S,.62*(1.-back)*(1.-fin)));
           vec2 g=vec2(vL.x*46.+.5*floor(vL.y*62.),vL.y*62.); float scale_=(vnoise(floor(g)+vQ.y*37.)-.5)*(1.-fin); M=normalize(M+vec3(0.,scale_*.22,0.));
           vec3 R=reflect(-V,M); float c=mix(1.,caus(vP,1.2),.85),s=max(dot(R,uSun),0.);
-          vec3 mirror=(water(R)*.8+uTop*.45)*(1.+.5*scale_)+uSunCol*c*(.055+.20*pow(max(dot(M,uSun)*.5+.5,0.),2.)+.9*pow(s,5.)+2.2*pow(s,34.)); // silver is whatever it faces
+          vec3 mirror=(water(R)*.85+uTop*.24)*(1.+.7*scale_)+uSunCol*c*(.03+.17*pow(max(dot(M,uSun)*.5+.5,0.),3.)+(1.-uDark)*(1.2*pow(s,5.)+5.*pow(s,38.))); // silver is whatever it faces
           float sky_=.5+.5*N.y; vec3 day=mix(uDeep,uTop,sky_)*1.1+uSunCol*c*max(dot(N,uSun),0.)*.34; vec3 skin=vec3(.055,.12,.15)*day;
           vec3 col=mix(mirror,skin+mirror*.10,back); col=mix(col,vec3(.8)*day+mirror*.4,belly*.7); col=mix(col,vec3(.45,.55,.55)*day+uSunCol*c*pow(max(dot(-V,uSun),0.),2.)*.25,fin);
           float e=length(vec2(vL.x-.405,(vL.y-.012)*1.05)); float face=step(.35,abs(dot(N,S))); col=mix(col,mirror*1.2+.02*uTop,smoothstep(.027,.024,e)*face*(1.-fin)); col*=1.-.94*smoothstep(.016,.013,e)*face*(1.-fin);
           col*=1.-.5*smoothstep(.006,.0,abs(vL.x-.33+.8*vL.y*vL.y))*(1.-fin)*(1.-back); // the edge of the gill
-          // Lights along the belly, and one behind the eye
-          vec2 d=vec2(fract(vL.x*17.)-.5,(vL.y+.052+.02*sin(vL.x*7.))*17.); float lamp=smoothstep(.34,.12,length(d))*step(-.30,vL.x)*step(vL.x,.34)*(1.-fin)+smoothstep(.022,.010,length(vL.xy-vec2(.365,-.02)))*1.4;
-          col+=LAMP*uDark*(lamp*(1.1+7.*vQ.x)*(.6+.8*vQ.y)+.005+.012*vQ.x);
+          // Lights along the belly, no two alike, and one behind the eye. Now and then a shimmer goes through all of them
+          vec2 d=vec2(fract(vL.x*10.)-.5,(vL.y+.050+.02*sin(vL.x*7.))*10.); float each=hash11(floor(vL.x*10.)+vQ.y*91.),pass=pow(.5+.5*sin(uTime*1.3-vP.x*2.1-vP.y*1.2+vQ.y*2.),5.);
+          float lamp=exp(-dot(d,d)*mix(40.,15.,each))*(.2+1.6*each*each)*step(-.30,vL.x)*step(vL.x,.34)*(1.-fin)+exp(-sq(length(vL.xy-vec2(.365,-.02))*75.))*1.6;
+          col+=LAMP*uDark*(lamp*(.55+8.*pass+7.*vQ.x)*(.5+.9*vQ.y)+.005+.05*pass+.012*vQ.x);
           vec3 w=vP-cameraPosition; float l=length(w); o=vec4(mix(water(w/l),col,clear_(l-6.5)),1.); }`,
         { uSplit: split },
         { side: THREE.DoubleSide, transparent: true, blending: THREE.NoBlending },
@@ -151,8 +169,7 @@ export class Shoal {
   step(dt: number, t: number, stinger: THREE.Vector3, axis: THREE.Vector3) {
     const { p, f, w, v, at, on } = this;
     const n = this.count;
-    // Round behind the jellyfish and back, more or less
-    const lead = t * 0.17 - 2.5;
+    const lead = t * PACE + START;
     const calm = Math.exp(-dt * 1.15);
     const catching = 1 - Math.exp(-dt * 8);
     let alarm = 0;
@@ -173,6 +190,8 @@ export class Shoal {
       let cz = 0;
       let seen = 0;
       let scare = 0;
+      const own = w[o + 3];
+      const room = 0.15 + 0.2 * ((own * 23.3) % 1); // some like company more than others
       for (let j = 0; j < n; j++) {
         if (j === i) continue;
         const k = j * 4;
@@ -189,8 +208,8 @@ export class Shoal {
         cx += dx;
         cy += dy;
         cz += dz;
-        if (d < 0.24) {
-          const s = (1 - d / 0.24) / d;
+        if (d < room) {
+          const s = (1 - d / room) / d;
           ax -= dx * s * 5.5;
           ay -= dy * s * 6.5;
           az -= dz * s * 5.5;
@@ -202,14 +221,10 @@ export class Shoal {
         ay += (my / seen - v[q + 1]) * 2.4 + (cy / seen) * 0.7;
         az += (mz / seen - v[q + 2]) * 2.4 + (cz / seen) * 0.7;
       }
-      const own = w[o + 3];
-      // Strung out, so that they pass rather than arrive
-      const a = lead - 1.15 * ((own * 13.7) % 1);
-      const wide = 1 - 0.55 * Math.abs(((own * 13.7) % 1) * 2 - 1);
-      const off = (((own * 7.1) % 1) - 0.5) * 1.1 * wide;
-      ax += (0.1 + (3.3 + off) * Math.cos(a) - x) * 0.5 + 0.28 * Math.sin(t * 0.7 + own * 40);
-      ay += (-0.1 + 0.95 * Math.sin(a * 1.7 + 0.9) + (own - 0.5) * 1.5 * wide - y) * 0.55 + 0.16 * Math.sin(t * 0.9 + own * 63);
-      az += (-0.35 + (2.0 + off) * Math.sin(a) - z) * 0.5 + 0.2 * Math.cos(t * 0.6 + own * 51);
+      berth(lead, own, at);
+      ax += (at.x - x) * 0.5 + 0.28 * Math.sin(t * 0.7 + own * 40);
+      ay += (at.y - y) * 0.55 + 0.16 * Math.sin(t * 0.9 + own * 63);
+      az += (at.z - z) * 0.5 + 0.2 * Math.cos(t * 0.6 + own * 51);
       // It stings, bell and all the way down
       at.set(x, y, z).sub(stinger);
       at.addScaledVector(axis, clamp(-at.dot(axis), -0.35, 4.2));
@@ -261,7 +276,9 @@ export class Shoal {
       f[o + 2] = fz *= l;
       f[o + 3] += dt * (9 + 24 * smooth(0.5, 2.4, sp));
       const soft = 1 - Math.exp(-dt * 9);
-      w[o] += (clamp(yaw * 1.9, -1.1, 1.1) - w[o]) * soft;
+      // Never quite upright, and every so often one rolls right over and shows its side to the sun
+      const flash = Math.max(0, Math.sin(t * (0.55 + 0.5 * own) + own * 131)) ** 30;
+      w[o] += (clamp(yaw * 1.9, -1.1, 1.1) + 0.2 * Math.sin(t * (1.1 + 1.4 * own) + own * 77) - Math.sign(fx) * 0.95 * flash - w[o]) * soft;
       w[o + 1] += (clamp(yaw * 2.6, -1.3, 1.3) - w[o + 1]) * soft;
     }
     this.near *= Math.exp(-dt * 7);

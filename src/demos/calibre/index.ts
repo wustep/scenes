@@ -138,7 +138,7 @@ export function createCalibre({ renderer, canvas, twist, calm }: DemoContext): D
     sunray: metal(STEEL, { finish: 'sunray', roughness: 0.17 }),
     snailed: metal([0.7, 0.68, 0.65], { finish: 'snail', roughness: 0.18 }),
     brushed: metal([0.44, 0.445, 0.455], { finish: 'snail', roughness: 0.26 }),
-    blued: metal([0.016, 0.046, 0.235], { roughness: 0.1 }),
+    blued: metal([0.016, 0.056, 0.29], { finish: 'blued', roughness: 0.08 }),
     silver: metal([0.8, 0.79, 0.77], { finish: 'snail', roughness: 0.3 }),
     ink: metal([0.03, 0.03, 0.034], { finish: 'matte', roughness: 0.5 }),
   };

@@ -129,7 +129,7 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
   const gain = P.uGain.value as number[];
   const on = P.uOn.value as number[];
   const additive = { transparent: true, depthTest: false, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor } as const;
-  const pointScene = new THREE.Scene();
+  const pointScene = bag.wing();
   const pointMesh = new THREE.Mesh(street.points, new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: POINT_VERT, fragmentShader: POINT_FRAG, uniforms: P, ...additive }));
   pointMesh.frustumCulled = false;
   pointScene.add(pointMesh);
@@ -190,7 +190,7 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
   fishGeo.setAttribute('aFish', fishBody);
   fishGeo.setAttribute('aLook', fishLook);
   fishGeo.instanceCount = SCHOOL;
-  const fishScene = new THREE.Scene();
+  const fishScene = bag.wing();
   const fishMesh = new THREE.Mesh(fishGeo, koiMaterial({ ...V, uWay: { value: way }, uLm: { value: lightRT.texture } }));
   fishMesh.frustumCulled = false;
   fishScene.add(fishMesh);
@@ -225,7 +225,7 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
       }),
     );
     m.frustumCulled = false;
-    const s = new THREE.Scene();
+    const s = bag.wing();
     s.add(m);
     bag.tree(s);
     const A = g.getAttribute('aA') as THREE.InstancedBufferAttribute;
@@ -265,7 +265,7 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
       }),
     );
     m.frustumCulled = false;
-    const s = new THREE.Scene();
+    const s = bag.wing();
     s.add(m);
     bag.tree(s);
     const A = g.getAttribute('aA') as THREE.InstancedBufferAttribute;
@@ -327,8 +327,9 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
           c*=1.-.35*smoothstep(.86,1.,q)*smoothstep(.004,.008,r); }
         float shade=smoothstep(${(EDGE - 0.17).toFixed(3)},${EDGE.toFixed(3)},f.r)*(1.-a)*.22;
         // Condensation: droplets too small to see, scattering whatever is behind them
-        float m=texture(uFogMap,vUv).r; float grain=vnoise(px*.55)*.5+vnoise(px*.21+7.)*.5; float mist=smoothstep(.0,1.,m*(.72+.56*grain))*.95*(1.-a)*(uWet>.5?mix(.22,1.,smoothstep(-.03,.03,dl)):1.); // cold water keeps its half of the window clear
-        vec3 veil=mix(soft,wide,.74)*(.94+.42*grain+.30*m*m)+vec3(.0060,.0068,.0092);
+        float m=texture(uFogMap,vUv).r; float grain=vnoise(px*1.05)*.55+vnoise(px*.46+7.)*.45,cloud=fbm3(vUv*vec2(uAspect,1.)*5.+3.); float mist=smoothstep(.0,1.,m*(.66+.24*grain+.50*cloud))*.92*(1.-a)*(uWet>.5?mix(.22,1.,smoothstep(-.03,.03,dl)):1.); // cold water keeps its half of the window clear
+        // Each of them is a lens, so mist takes the colour of the lights behind it, and glows with them
+        vec3 veil=mix(soft,wide,.52); veil=max(mix(vec3(dot(veil,vec3(.25,.6,.15))),veil,1.65),0.)*(.90+.24*grain+.24*m*m)+vec3(.0040,.0044,.0064);
         vec4 s=vec4(c*a+veil*mist,a+mist*(1.-a)*1.); s.a=min(a+mist,1.); s.a+=shade*(1.-s.a);
         if(uWet>.5){
           // The meniscus: water climbing the glass, a lens the width of the window
@@ -1015,6 +1016,7 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
   return {
     scene,
     camera,
+    bleed: true,
     look,
     modes: [{ label: 'Hour', options: ['Dusk', 'Midnight', '4 am'], get: () => state.hour, set: (i) => (state.hour = i) }],
     controls: [

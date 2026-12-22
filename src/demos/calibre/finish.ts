@@ -64,10 +64,14 @@ float scratch(float a,float b){ return vnoise(vec2(a,b))*.6+vnoise(vec2(a*2.7,b*
 export const SPILL = /* glsl */ `
 vec3 spill(vec3 d){ vec3 c=normalize(vec3(.30,.16,-1.)); float g=max(dot(d,c),0.); return vec3(.0050,.0058,.0062)+vec3(.030,.021,.0145)*pow(g,5.)+vec3(.030,.020,.012)*pow(g,26.); }`;
 
-export type Finish = 'polish' | 'geneva' | 'perlage' | 'snail' | 'sunray' | 'grain' | 'matte';
+export type Finish = 'polish' | 'blued' | 'geneva' | 'perlage' | 'snail' | 'sunray' | 'grain' | 'matte';
 
 export const FINISH: Record<Finish, string> = {
   polish: `normal=normalize(normal+(vnoise(vOPos*3.1)-.5)*.010*vOX);`,
+  // Black-polished and slightly domed, so a head mirrors a sweep of the room and not one flat patch of it.
+  // The colour is a film of oxide, and a film goes violet when it is seen at a slant.
+  blued: `float d=length(vOPos.xz); if(vONrm.y>.9) normal=normalize(normal+(vOX*vOPos.x+vOZ*vOPos.z)/max(d,1e-4)*.19*(1.-exp(-d*1.9)));
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.105,.030,.20),smoothstep(.62,.12,abs(dot(normal,normalize(vViewPosition)))));`,
   matte: `float n=vnoise(vOPos*26.)-.5; normal=normalize(normal+n*.05*vOX);`,
   grain: `if(vONrm.y>.9){ float c=vOPos.z*17.; grain(normal,vec2(1.,0.),scratch(c,vOPos.x*.35)*fade(c),.10,.30); }`,
   snail: `if(vONrm.y>.9){ float r=length(vOPos.xz); vec2 e=vOPos.xz/max(r,1e-4); float a=atan(e.y,e.x); float c=r*21.; grain(normal,vec2(-e.y,e.x),scratch(c,a*2.)*fade(c),.09,.30); }`,

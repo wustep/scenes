@@ -80,7 +80,7 @@ vec3 snowLit(vec3 p,vec3 V){
   sh=mix(sh,.8,uSoft); vec3 st=sunTint()*uKey; vec3 bs=mix(bubbleShade(p),vec3(1.),uSoft*.8);
   float pocket=mix(.72,1.12,smoothstep(.05,.7,id1))*mix(.85,1.08,smoothstep(.05,.6,id2));
   vec3 sun=st*sh*bs*(wrap*1.05+.10+.55*pow(toward,3.)*(.35+.65*wrap));
-  float r=length(p.xz-uCenter.xz)/uR; float ao=1.-uThere*(.55*exp(-sq(r/.52))+.12*exp(-r*.9));
+  float r=length(p.xz-uCenter.xz)/uR; float ao=1.-uThere*(mix(.16,.55,uIce)*exp(-sq(r/.52))+mix(.03,.12,uIce)*exp(-r*.9)); // a soap film hardly shades anything
   vec3 amb=textureLod(uEnv,normalize(n+vec3(0.,.4,0.)),7.).rgb*vec3(.72,.92,1.30)*.78*ao;
   // Light that entered the snow elsewhere and leaked back out, bluer the further it went
   vec3 leak=st*vec3(.028,.050,.085)*(.6+.4*bs);
@@ -224,6 +224,7 @@ export function createRime({ renderer, canvas, twist, calm }: DemoContext): Demo
     yawRange: 0.9,
     pitchRange: [0.05, 0.6],
     radiusRange: [3.2, 7.5],
+    span: 0.8,
   });
   const look = defaultLook({ exposure: 1, aperture: 0.052, maxBlur: 0.026, bloom: 0.11, ao: 0, vignette: 0.6, grain: 0.022, contrast: 1.34, saturation: 1.12 });
   look.shadowTint.setRGB(0.96, 0.99, 1.05);

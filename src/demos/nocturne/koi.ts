@@ -114,15 +114,15 @@ export const KOI: { body: [number, number, number, number]; look: [number, numbe
   { body: [2.6, 2.9, 6, 0], look: [1, 0.35] },
 ];
 
-/** Middle of each round, how wide and how deep it is, and how high they swim. */
+/** Middle of each round, how wide and how deep it is, how high they swim, and where on it they begin: side on, for the most part. */
 const ROUNDS = [
-  [-0.6, 6.2, 2.3, 1.5, 3.25],
-  [1.2, 8.4, 2.5, 2.2, 2.55],
-  [0.2, 10.5, 3.4, 2.6, 1.9],
-  [-1.4, 12.5, 3, 3, 3.1],
-  [1.6, 15, 3.6, 4, 2.3],
-  [0, 18, 4.2, 4, 1.4],
-  [-0.5, 22, 4.4, 5, 2.7],
+  [-0.6, 6.2, 2.3, 1.5, 3.25, 0.9],
+  [1.2, 8.4, 2.5, 2.2, 2.55, 3.2],
+  [0.2, 10.5, 3.4, 2.6, 2.2, 4.4],
+  [-1.4, 12.5, 3, 3, 3.1, 7.8],
+  [1.6, 15, 3.6, 4, 2.3, 10.1],
+  [0, 18, 4.2, 4, 1.4, 12.4],
+  [-0.5, 22, 4.4, 5, 2.7, 14.7],
 ];
 /** Where to come from when there is something to eat: a side, a height, and from behind. */
 const PLACES = [[-0.9, 0.03, 0.42], [0.86, -0.07, 0.5], [-0.2, 0.12, 0.97], [0.45, -0.24, 0.85]];
@@ -139,8 +139,8 @@ export class School {
 
   private round(i: number, t: number, level: number) {
     const s = i % 2 ? -1 : 1;
-    const a = t * (0.105 + i * 0.011) * s + i * 2.3 + 0.9;
-    const [cx, cz, rx, rz, y] = ROUNDS[i];
+    const [cx, cz, rx, rz, y, from] = ROUNDS[i];
+    const a = t * (0.105 + i * 0.011) * s + from;
     return { x: cx + Math.cos(a) * rx, y: Math.min(y + 0.18 * Math.sin(t * 0.4 + i * 2), level - 0.45), z: cz + Math.sin(a) * rz, turn: Math.atan2(Math.cos(a) * rz * s, -Math.sin(a) * rx * s) };
   }
 
