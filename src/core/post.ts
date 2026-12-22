@@ -53,22 +53,24 @@ float linz(vec2 uv){ float d=texture(tDepth,uv).r; return uNF.x*uNF.y/(uNF.y-d*(
 
 const AO = /* glsl */ `
 ${HEAD}${LINZ}
-uniform vec2 uTan; uniform float uRadius;
-vec3 vpos(vec2 uv){ float z=linz(uv); return vec3((uv*2.-1.)*uTan*z,-z); }
+uniform vec2 uTan; uniform float uRadius,uShift;
+// Whole texels only. A half-size pixel is centred on a corner of the depth map, and rounding there turns flat ground into bands of false shade.
+vec3 at(ivec2 i){ ivec2 s=textureSize(tDepth,0); float z=uNF.x*uNF.y/(uNF.y-texelFetch(tDepth,i,0).r*(uNF.y-uNF.x)); return vec3(((vec2(i)+.5)/vec2(s)*2.-1.+vec2(0.,uShift))*uTan*z,-z); }
 void main(){
-  float z=linz(vUv);
+  ivec2 c=ivec2(gl_FragCoord.xy)*2,size=textureSize(tDepth,0); vec3 p=at(c); float z=-p.z;
   if(z>uNF.y*.9){ o=vec4(1.); return; }
-  vec3 p=vpos(vUv);
-  vec3 r=vpos(vUv+vec2(uPx.x,0.)), l=vpos(vUv-vec2(uPx.x,0.)), t=vpos(vUv+vec2(0.,uPx.y)), b=vpos(vUv-vec2(0.,uPx.y));
-  vec3 dx=abs(r.z-p.z)<abs(p.z-l.z)?r-p:p-l, dy=abs(t.z-p.z)<abs(p.z-b.z)?t-p:p-b;
+  // The slope toward whichever neighbour is closer in depth. At the edge of the frame there is only one.
+  bvec2 lo=lessThan(c,ivec2(2)),hi=greaterThanEqual(c+2,size);
+  vec3 r=hi.x?p:at(c+ivec2(2,0)), l=lo.x?p:at(c-ivec2(2,0)), t=hi.y?p:at(c+ivec2(0,2)), b=lo.y?p:at(c-ivec2(0,2));
+  vec3 dx=lo.x||(!hi.x&&abs(r.z-p.z)<abs(p.z-l.z))?r-p:p-l, dy=lo.y||(!hi.y&&abs(t.z-p.z)<abs(p.z-b.z))?t-p:p-b;
   vec3 n=normalize(cross(dx,dy)); vec3 v=normalize(-p);
-  float rs=min(uRadius/(z*uTan.y*2.),.25);
+  float rs=min(uRadius/(z*uTan.y*2.),.25)*float(size.y);
   float rot=ign(gl_FragCoord.xy), jit=fract(rot*7.31+.37);
   float vis=0.;
   const int S=3; const int K=6;
   for(int s=0;s<S;s++){
     float a=(float(s)+rot)*3.14159265/float(S);
-    vec2 dir=vec2(cos(a),sin(a)); vec2 duv=dir*vec2(uTan.y/uTan.x,1.)*rs;
+    vec2 dir=vec2(cos(a),sin(a));
     vec3 dv=vec3(dir,0.); vec3 od=dv-dot(dv,v)*v; vec3 ax=normalize(cross(dv,v));
     vec3 pn=n-ax*dot(n,ax); float pl=length(pn);
     float gn=sign(dot(od,pn))*acos(clamp(dot(pn,v)/max(pl,1e-4),-1.,1.));
@@ -76,10 +78,10 @@ void main(){
       float sg=side==0?-1.:1.;
       float h=cos(gn+sg*1.5707963);
       for(int k=0;k<K;k++){
-        float f=(float(k)+jit)/float(K); f=f*f+.01;
-        vec3 q=vpos(vUv+sg*duv*f)-p; float len=length(q);
-        float w=clamp(1.5-1.5*len/uRadius,0.,1.);
-        h=max(h,mix(-1.,dot(q/len,v),w)*step(1e-5,len)+(-1.)*step(len,1e-5));
+        float f=(float(k)+jit)/float(K);
+        ivec2 i=c+ivec2(round(sg*dir*(1.5+rs*f*f))); if(any(lessThan(i,ivec2(0)))||any(greaterThanEqual(i,size))) break;
+        vec3 q=at(i)-p; float len=length(q);
+        h=max(h,mix(-1.,dot(q,v)/len,clamp(1.5-1.5*len/uRadius,0.,1.)));
       }
       float hz=sg*acos(clamp(h,-1.,1.));
       hz=gn+clamp(hz-gn,-1.5707963,1.5707963);
@@ -105,65 +107,93 @@ uniform float uFocus,uAperture,uMaxC;
 float coc(float z){ return clamp(uAperture*(z-uFocus)/z,-uMaxC,uMaxC); }
 `;
 
+// One broken pixel is enough for the bloom to black out half the frame. Compilers may
+// assume that NaN never happens and drop an ordinary check, so this looks at the bits.
+const SANE = /* glsl */ `
+vec3 sane(vec3 c){ return any(equal(floatBitsToUint(c)&uvec3(0x7f800000u),uvec3(0x7f800000u)))?vec3(0.):c; }
+`;
+
 const PREP = /* glsl */ `
-${HEAD}${LINZ}${COC}
+${HEAD}${LINZ}${COC}${SANE}
 uniform sampler2D tColor,tAo; uniform float uAo;
 void main(){
-  vec3 s=vec3(0.); float w=0.,cm=0.;
+  vec3 s=vec3(0.); float w=0.,cm=1.;
   for(int i=0;i<4;i++){
     vec2 q=vUv+(vec2(i&1,i>>1)-.5)*uPx;
-    vec3 c=min(texture(tColor,q).rgb,vec3(60.));
+    vec3 c=min(sane(texture(tColor,q).rgb),vec3(60.));
     float a=mix(1.,texture(tAo,q).r,uAo);
     float cc=coc(linz(q)); float k=1./(1.+max(c.r,max(c.g,c.b))*.25);
-    s+=c*a*k; w+=k; cm+=cc;
+    s+=c*a*k; w+=k; cm=min(cm,cc);
   }
-  o=vec4(s/w,cm*.25);
+  o=vec4(s/w,cm);
 }`;
 
-// Golden-angle gather. Radii are in units of image height.
+// The widest blur in front of the subject, for each tile of the frame. A tile is no smaller than the widest blur there is.
+// Done in two goes: so small a target is the work of a single GPU core, and the others would stand and wait for it.
+const TILE = /* glsl */ `
+${HEAD}
+uniform sampler2D tSrc; uniform vec4 uWhich;
+void main(){
+  vec2 size=vec2(textureSize(tSrc,0)); ivec2 a=ivec2(floor((vUv-uPx*.5)*size)),b=min(ivec2(ceil((vUv+uPx*.5)*size)),ivec2(size)); float m=0.;
+  for(int y=a.y;y<b.y;y++) for(int x=a.x;x<b.x;x++) m=max(m,dot(texelFetch(tSrc,ivec2(x,y),0),uWhich));
+  o=vec4(m,0.,0.,1.);
+}`;
+
+// Two tiles each way, so that fading from one to the next never cuts anything short.
+const SPREAD = /* glsl */ `
+${HEAD}
+uniform sampler2D tTile;
+void main(){
+  ivec2 c=ivec2(gl_FragCoord.xy),top=textureSize(tTile,0)-1; float m=0.;
+  for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) m=max(m,texelFetch(tTile,clamp(c+ivec2(x,y),ivec2(0),top),0).r);
+  o=vec4(m,0.,0.,1.);
+}`;
+
+// Golden-angle gather, no wider than anything here can reach. Radii are in units of image height.
+// Alpha is how much of the pixel is covered by something blurred in front of it, which is how such a thing gets past its own outline.
 const DOF = /* glsl */ `
 ${HEAD}
-uniform sampler2D tHalf; uniform float uAspect,uMaxC;
+uniform sampler2D tHalf,tReach; uniform float uAspect,uMaxC;
+const mat2 SPIN=mat2(-.73736888,.67549029,-.67549029,-.73736888); // the golden angle
 void main(){
-  vec4 c=texture(tHalf,vUv); float cs=abs(c.a);
-  vec3 col=c.rgb; float tot=1.; float near=0.;
-  float soft=uPx.y*1.6;
-  const int N=110;
-  for(int i=0;i<N;i++){
-    float r=sqrt((float(i)+.5)/float(N))*uMaxC; float a=float(i)*2.39996323;
-    vec4 s=texture(tHalf,vUv+vec2(cos(a)/uAspect,sin(a))*r);
-    float ss=abs(s.a);
-    if(s.a>c.a) ss=min(ss,cs*2.);
-    float m=smoothstep(r-soft,r+soft,ss);
-    col+=mix(col/tot,s.rgb,m); tot+=1.;
-    if(s.a<0.) near+=smoothstep(r-soft,r+soft,-s.a);
+  vec4 c=texture(tHalf,vUv); float px=uPx.y,cs=abs(c.a),soft=px*1.6,R=min(max(texture(tReach,vUv).r,cs*2.),uMaxC);
+  if(R<px*.3){ o=vec4(c.rgb,0.); return; }
+  R+=soft*.5; int n=clamp(int(R*R/(px*px)*3.),12,96);
+  vec3 col=c.rgb,front=vec3(0.); float tot=1.,cover=0.,ring=R*R/float(n),r2=ring*.5,ramp=.5/soft,lim=min(c.a-px*.5,0.); vec2 d=vec2(1.,0.),wide=vec2(1./uAspect,1.);
+  for(int i=0;i<n;i++){
+    float r=sqrt(r2); vec4 s=texture(tHalf,vUv+d*wide*r); float ss=abs(s.a); r2+=ring; d=SPIN*d;
+    if(s.a<lim){ float k=clamp((ss-r)*ramp+.5,0.,1.)*clamp(ss/px-.25,0.,1.)*R*R/(ss*ss+soft*soft*.3); front+=s.rgb*k; cover+=k; }
+    else { if(s.a>c.a) ss=c.a<0.?max(ss,cs):min(ss,cs*2.); tot+=1.; col+=(s.rgb-col)*clamp((ss-r)*ramp+.5,0.,1.)/tot; } // what is behind shows through a blurred edge
   }
-  o=vec4(col/tot,clamp(near/float(N)*3.,0.,1.));
+  float near=clamp(cover/float(n),0.,1.),back=smoothstep(.3,1.2,cs/px)*(1.-near);
+  o=vec4(near+back>1e-3?(col*back+front/max(cover,1e-4)*near)/(near+back):c.rgb,near);
 }`;
 
 // Smooths over the gaps between gather samples, scaled to the local blur.
 const FILL = /* glsl */ `
 ${HEAD}
-uniform sampler2D tDof,tHalf; uniform float uAspect,uMaxC;
+uniform sampler2D tDof,tHalf,tReach; uniform float uAspect;
 void main(){
-  vec4 c=texture(tDof,vUv); float r=max(abs(texture(tHalf,vUv).a),c.a*uMaxC)*.17; vec4 s=c; float w=1.;
+  vec4 c=texture(tDof,vUv); float r=max(abs(texture(tHalf,vUv).a),min(c.a*2.,1.)*texture(tReach,vUv).r)*.17; vec4 s=c; float w=1.;
   for(int i=0;i<12;i++){ float q=i<4?.55:1.05; float a=i<4?float(i)*1.5707963+.4:float(i)*.7853982;
     vec4 t=texture(tDof,vUv+vec2(cos(a)/uAspect,sin(a))*r*q); float k=i<4?.9:.6; s+=t*k; w+=k; }
   o=s/w;
 }`;
 
 const MERGE = /* glsl */ `
-${HEAD}${LINZ}${COC}
-uniform sampler2D tColor,tAo,tDof,tOver; uniform float uAo,uOver;
+${HEAD}${LINZ}${COC}${SANE}
+uniform sampler2D tColor,tAo,tDof,tReach,tOver; uniform float uAo,uOver;
 void main(){
-  vec3 c=texture(tColor,vUv).rgb*mix(1.,texture(tAo,vUv).r,uAo);
-  if(uAperture>0.){
+  vec3 c=sane(texture(tColor,vUv).rgb)*mix(1.,texture(tAo,vUv).r,uAo); float z=linz(vUv);
+  if(uAperture>0.&&(abs(coc(z))>uPx.y*.6||texture(tReach,vUv).r>0.)){
     vec4 d=vec4(0.);
     for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) d+=texture(tDof,vUv+vec2(x,y)*uPx*2.)*float((2-abs(x))*(2-abs(y)))/16.;
-    float k=abs(coc(linz(vUv)))/uPx.y;
-    c=mix(c,d.rgb,max(smoothstep(.6,2.4,k),d.a));
+    // An edge pixel holds a little of two things and the depth of either. It goes with a blurred thing in front, and halfway with a sharp one, or outlines come out dotted.
+    float e=z; for(int i=0;i<4;i++) e=min(e,linz(vUv+(i<2?vec2(float(i*2-1),0.):vec2(0.,float(i*2-5)))*uPx));
+    vec3 k=smoothstep(.6,2.4,vec3(coc(z),coc(e),-coc(e))/uPx.y);
+    c=mix(d.rgb,c,(1.-max(k.z,(k.x+k.y)*.5))*(1.-d.a));
   }
-  if(uOver>.5){ vec4 v=texture(tOver,vUv); c=c*(1.-v.a)+v.rgb; }
+  if(uOver>.5){ vec4 v=texture(tOver,vUv); c=c*(1.-v.a)+sane(v.rgb); }
   o=vec4(max(c,vec3(0.)),1.);
 }`;
 
@@ -177,13 +207,17 @@ void main(){
   o=vec4(e*.125+(a+c+g+i)*.03125+(b+d+f+h)*.0625+(j+k+l+m)*.125,1.);
 }`;
 
+// Cubic B-spline in four taps. A tent is only piecewise linear, and the widest mips then show their texel rows as bands.
 const UP = /* glsl */ `
 ${HEAD}
 uniform sampler2D tSrc,tHi; uniform float uMix;
+vec4 weights(float t){ vec4 n=vec4(1.,2.,3.,4.)-t,s=n*n*n; vec3 w=vec3(s.x,s.y-4.*s.x,s.z-4.*s.y+6.*s.x); return vec4(w,6.-w.x-w.y-w.z)/6.; }
 void main(){
-  vec3 s=vec3(0.);
-  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) s+=texture(tSrc,vUv+vec2(x,y)*uPx).rgb*float((2-abs(x))*(2-abs(y)));
-  o=vec4(mix(texture(tHi,vUv).rgb,s/16.,uMix),1.);
+  vec2 p=vUv/uPx-.5,f=fract(p); p-=f;
+  vec4 x=weights(f.x),y=weights(f.y),s=vec4(x.xz+x.yw,y.xz+y.yw);
+  vec4 q=(p.xxyy+vec4(-.5,1.5,-.5,1.5)+vec4(x.yw,y.yw)/s)*uPx.xxyy;
+  vec3 low=mix(mix(texture(tSrc,q.yw).rgb,texture(tSrc,q.xw).rgb,s.x),mix(texture(tSrc,q.yz).rgb,texture(tSrc,q.xz).rgb,s.x),s.z);
+  o=vec4(mix(texture(tHi,vUv).rgb,low,uMix),1.);
 }`;
 
 const FINAL = /* glsl */ `
@@ -221,11 +255,15 @@ void main(){
   o=vec4(c*uFade,1.);
 }`.replace('void main(){', 'float sq2(float x){return x*x;}\nvoid main(){');
 
+/** Rows of tiles down the frame. No scene may blur further than one of them. */
+const TILES = 32;
+
 export class Post {
   private hdr!: THREE.WebGLRenderTarget;
   private over!: THREE.WebGLRenderTarget;
   private ao!: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
   private half!: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
+  private tiles!: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
   private merged!: THREE.WebGLRenderTarget;
   private chain: THREE.WebGLRenderTarget[] = [];
   private ups: THREE.WebGLRenderTarget[] = [];
@@ -233,12 +271,14 @@ export class Post {
   private h = 0;
 
   private passes = {
-    ao: new Pass(AO, u('uPx', 'tDepth', 'uNF', 'uTan', 'uRadius')),
+    ao: new Pass(AO, u('uPx', 'tDepth', 'uNF', 'uTan', 'uRadius', 'uShift')),
     aoBlur: new Pass(AOBLUR, u('uPx', 'tAo', 'uDir')),
     prep: new Pass(PREP, u('uPx', 'tDepth', 'uNF', 'tColor', 'tAo', 'uAo', 'uFocus', 'uAperture', 'uMaxC')),
-    dof: new Pass(DOF, u('uPx', 'tHalf', 'uAspect', 'uMaxC')),
-    fill: new Pass(FILL, u('uPx', 'tDof', 'tHalf', 'uAspect', 'uMaxC')),
-    merge: new Pass(MERGE, u('uPx', 'tDepth', 'uNF', 'tColor', 'tAo', 'tDof', 'tOver', 'uAo', 'uOver', 'uFocus', 'uAperture', 'uMaxC')),
+    tile: new Pass(TILE, u('uPx', 'tSrc', 'uWhich')),
+    spread: new Pass(SPREAD, u('uPx', 'tTile')),
+    dof: new Pass(DOF, u('uPx', 'tHalf', 'tReach', 'uAspect', 'uMaxC')),
+    fill: new Pass(FILL, u('uPx', 'tDof', 'tHalf', 'tReach', 'uAspect')),
+    merge: new Pass(MERGE, u('uPx', 'tDepth', 'uNF', 'tColor', 'tAo', 'tDof', 'tReach', 'tOver', 'uAo', 'uOver', 'uFocus', 'uAperture', 'uMaxC')),
     down: new Pass(DOWN, u('uPx', 'tSrc', 'uFirst')),
     up: new Pass(UP, u('uPx', 'tSrc', 'tHi', 'uMix')),
     final: new Pass(
@@ -270,6 +310,8 @@ export class Post {
     const hh = Math.ceil(h / 2);
     this.ao = [rt(hw, hh), rt(hw, hh)];
     this.half = [rt(hw, hh), rt(hw, hh), rt(hw, hh)];
+    const across = Math.max(1, Math.floor((TILES * w) / h));
+    this.tiles = [rt(Math.ceil(hw / 4), Math.ceil(hh / 4)), rt(across, TILES), rt(across, TILES)];
     this.merged = rt(w, h);
     let a = hw;
     let b = hh;
@@ -287,7 +329,7 @@ export class Post {
     const { w, h } = this;
     const depth = this.hdr.depthTexture;
     const nf = new THREE.Vector2(camera.near, camera.far);
-    const tan = Math.tan((camera.fov * Math.PI) / 360);
+    const tan = Math.tan((camera.fov * Math.PI) / 360) / camera.zoom;
 
     r.setRenderTarget(this.hdr);
     r.clear();
@@ -301,7 +343,7 @@ export class Post {
     }
 
     if (look.ao > 0) {
-      set(p.ao, { uPx: [2 / w, 2 / h], tDepth: depth, uNF: nf, uTan: [tan * camera.aspect, tan], uRadius: look.aoRadius });
+      set(p.ao, { uPx: [2 / w, 2 / h], tDepth: depth, uNF: nf, uTan: [tan * camera.aspect, tan], uRadius: look.aoRadius, uShift: camera.projectionMatrix.elements[9] });
       p.ao.render(r, this.ao[0]);
       set(p.aoBlur, { uPx: [2 / w, 2 / h], tAo: this.ao[0].texture, uDir: [2 / w, 0] });
       p.aoBlur.render(r, this.ao[1]);
@@ -323,12 +365,19 @@ export class Post {
     if (look.aperture > 0) {
       set(p.prep, common);
       p.prep.render(r, this.half[0]);
-      set(p.dof, { uPx: [2 / w, 2 / h], tHalf: this.half[0].texture, uAspect: w / h, uMaxC: look.maxBlur });
+      const [quarter, near, reach] = this.tiles;
+      set(p.tile, { uPx: [1 / quarter.width, 1 / quarter.height], tSrc: this.half[0].texture, uWhich: [0, 0, 0, -1] });
+      p.tile.render(r, quarter);
+      set(p.tile, { uPx: [1 / near.width, 1 / near.height], tSrc: quarter.texture, uWhich: [1, 0, 0, 0] });
+      p.tile.render(r, near);
+      set(p.spread, { tTile: near.texture });
+      p.spread.render(r, reach);
+      set(p.dof, { uPx: [2 / w, 2 / h], tHalf: this.half[0].texture, tReach: reach.texture, uAspect: w / h, uMaxC: look.maxBlur });
       p.dof.render(r, this.half[1]);
-      set(p.fill, { tDof: this.half[1].texture, tHalf: this.half[0].texture, uAspect: w / h, uMaxC: look.maxBlur });
+      set(p.fill, { tDof: this.half[1].texture, tHalf: this.half[0].texture, tReach: reach.texture, uAspect: w / h });
       p.fill.render(r, this.half[2]);
     }
-    set(p.merge, { ...common, tDof: this.half[2].texture, tOver: this.over.texture, uOver: overlay ? 1 : 0 });
+    set(p.merge, { ...common, tDof: this.half[2].texture, tReach: this.tiles[2].texture, tOver: this.over.texture, uOver: overlay ? 1 : 0 });
     p.merge.render(r, this.merged);
 
     let src = this.merged;
@@ -365,7 +414,7 @@ export class Post {
   private free() {
     if (!this.w) return;
     this.hdr.depthTexture?.dispose();
-    [this.hdr, this.over, ...this.ao, ...this.half, this.merged, ...this.chain, ...this.ups].forEach((t) => t.dispose());
+    [this.hdr, this.over, ...this.ao, ...this.half, ...this.tiles, this.merged, ...this.chain, ...this.ups].forEach((t) => t.dispose());
     this.chain = [];
     this.ups = [];
   }

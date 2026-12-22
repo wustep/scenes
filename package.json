@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Three photorealistic, interactive 3D studies made entirely of code.",
+  "description": "Eight photorealistic, interactive 3D scenes made entirely of code.",
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",

@@ -9,7 +9,12 @@ export interface OrbitOptions {
   yawRange: number;
   pitchRange: [number, number];
   radiusRange: [number, number];
+  /** How wide the subject is, in frame heights. Narrower screens than this pull back until it fits. */
+  span?: number;
 }
+
+/** Seconds a camera takes to glide into place when its scene opens. */
+const ARRIVE = 1.9;
 
 /** A camera on a short leash: eased, bounded, and never upside down. */
 export class Orbit {
@@ -23,6 +28,8 @@ export class Orbit {
   private readonly t: THREE.Vector3;
   private readonly yaw0: number;
   private fit = 1;
+  private near = 1;
+  private age = matchMedia('(prefers-reduced-motion: reduce)').matches ? ARRIVE : 0;
 
   constructor(readonly camera: THREE.PerspectiveCamera, private o: OrbitOptions) {
     this.target = o.target.clone();
@@ -45,7 +52,8 @@ export class Orbit {
   /** Pull back on narrow screens so the subject still fits. */
   resize(aspect: number) {
     this.camera.aspect = aspect;
-    this.fit = aspect < 1.25 ? Math.pow(1.25 / aspect, 0.92) : 1;
+    const span = this.o.span ?? 1.25;
+    this.fit = aspect < span ? Math.pow(span / aspect, 0.92) : 1;
     this.camera.updateProjectionMatrix();
   }
 
@@ -64,18 +72,19 @@ export class Orbit {
     this.p += (this.pitch - this.p) * k;
     this.r += (this.radius - this.r) * k;
     this.t.lerp(this.target, k);
-    const r = this.r * this.fit;
-    const c = Math.cos(this.p);
-    this.camera.position.set(
-      this.t.x + Math.sin(this.y) * c * r,
-      this.t.y + Math.sin(this.p) * r,
-      this.t.z + Math.cos(this.y) * c * r,
-    );
+    this.age += dt;
+    const off = (1 - clamp(this.age / ARRIVE)) ** 3;
+    this.near = 1 + off * 0.16;
+    const r = this.distance;
+    const y = this.y - off * 0.14;
+    const p = this.p + off * 0.05;
+    const c = Math.cos(p);
+    this.camera.position.set(this.t.x + Math.sin(y) * c * r, this.t.y + Math.sin(p) * r, this.t.z + Math.cos(y) * c * r);
     this.camera.lookAt(this.t);
     this.camera.updateMatrixWorld();
   }
 
   get distance() {
-    return this.r * this.fit;
+    return this.r * this.fit * this.near;
   }
 }
