@@ -250,7 +250,7 @@ function boot() {
     canvas.setPointerCapture(e.pointerId);
     fingers.set(e.pointerId, e);
     if (fingers.size === 2) {
-      if (held === 'demo') demo.pointer(info('up', e));
+      if (held === 'demo') demo.pointer({ ...info('up', e), cancel: true });
       held = 'pinch';
       grip = pinch();
     }

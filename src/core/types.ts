@@ -79,6 +79,8 @@ export interface PointerInfo {
   dx: number;
   dy: number;
   dt: number;
+  /** On an `up` that was not a release: a second finger came down and the drag became a pinch. */
+  cancel?: boolean;
 }
 
 export interface DemoContext {
