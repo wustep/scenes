@@ -1126,7 +1126,7 @@ export function createFerro({ renderer, canvas, twist, calm }: DemoContext): Dem
       },
     },
     params: [
-      { key: 'field', get: () => state.field, set: (v) => (state.field = v), min: 0.2, max: 1.35 },
+      { key: 'field', get: () => state.field, set: (v) => (state.field = v), min: 0.2, max: 1.4 },
       { key: 'oilFilm', get: () => state.film, set: (v) => (state.film = v) },
       { key: 'viscosity', get: () => state.viscosity, set: (v) => (state.viscosity = v) },
       { key: 'pulse', get: () => state.pulse, set: (v) => (state.pulse = v), min: 0, max: 1 },

@@ -933,7 +933,7 @@ export function createRime({ renderer, canvas, twist, calm }: DemoContext): Demo
       },
     },
     params: [
-      { key: 'filmNm', get: () => (U.uThick.value as number) * 560, set: (v) => (state.film = clamp((v / 560) * state.size ** 2, 0.05, 1)), min: 60, max: 560, digits: 0 },
+      { key: 'filmNm', get: () => (U.uThick.value as number) * 560, set: (v) => (state.film = clamp((v / 560) * state.size ** 2, 0.12, 1)), min: 60, max: 560, digits: 0 },
       { key: 'radiusMm', get: () => radius.x * 90, set: (v) => (state.size = v / 90), min: 56, max: 102, digits: 0 },
       {
         key: 'sunElevation',
