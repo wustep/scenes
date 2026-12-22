@@ -189,7 +189,8 @@ void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); vec3 c=vec3(0.);
   else { vec3 alb; if(uPart>.5){ float r=abs(fract(vP.x*4.6)-.5)*2.; N=normalize(N+vec3((fract(vP.x*4.6)-.5)*-1.8,0.,0.)); alb=vec3(.092,.084,.076)*(.6+.6*vnoise(vP.xz*vec2(9.,30.))); alb*=.45+.55*smoothstep(0.,.35,r); }
     else { float n=fbm(vP.xy*vec2(1.6,1.6)+2.),m=fbm(vP.xy*vec2(6.,1.1)+9.); alb=mix(vec3(.37,.255,.150),vec3(.52,.395,.255),n); alb*=mix(.55,1.,smoothstep(-.05,.34,vP.y+.24*(m-.5))); alb*=mix(1.,.62,smoothstep(.5,.75,m)*smoothstep(.2,.9,vP.y)); alb=mix(alb,vec3(.09,.075,.06),smoothstep(.07,.05,vP.y)); }
     float go=leaves(vP)*sunShadow(vP,N); c=alb*(uSunCol*go*max(dot(N,uSun),0.)+irr(N)*(.55+.45*smoothstep(0.,.5,vP.y))); }
-  if(gone>0.) c=mix(c,beyond(normalize(-eye)),gone); o=vec4(c*s.a+s.rgb,1.); }`;
+  // Into the sky first, then the far ranges come out in it: they are dear to work out, and hardly seen through a wall
+  if(gone>0.){ vec3 d=normalize(-eye); float r=smoothstep(.5,1.,gone); c=mix(c,r>0.?mix(dawn(d),beyond(d),r):dawn(d),gone); } o=vec4(c*s.a+s.rgb,1.); }`;
 
 export const CRANE = /* glsl */ `
 in vec3 vP; in vec3 vN; in vec3 vK; out vec4 o; uniform float uShow;
