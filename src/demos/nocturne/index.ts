@@ -702,7 +702,8 @@ export function createNocturne({ renderer, canvas, twist, calm }: DemoContext): 
   function slosh(dt: number, t: number) {
     const dx = aspect / COLUMNS;
     const c2 = 0.34 / (dx * dx);
-    const steps = 5;
+    // The step has to stay inside the solver's limit, 2/sqrt(4 c2), which tightens as the window narrows
+    const steps = Math.max(5, Math.ceil(Math.min(dt, 1 / 30) / (dx * 1.2)));
     const h = Math.min(dt, 1 / 30) / steps;
     for (let s = 0; s < steps; s++) {
       for (let i = 0; i < COLUMNS; i++) {
