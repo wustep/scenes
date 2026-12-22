@@ -15,7 +15,8 @@ export const SKY = /* glsl */ `
 ${NOISE}
 uniform vec3 uSun; uniform float uDawn;
 vec3 dawn(vec3 d){
-  float h=max(d.y,0.),to=dot(normalize(d.xz+1e-5),normalize(uSun.xz))*.5+.5; vec3 low=mix(vec3(.62,.52,.64),vec3(1.85,1.02,.52),pow(to,2.2)),c=mix(low,mix(vec3(.12,.25,.56),vec3(.24,.34,.60),to),smoothstep(.0,.60,pow(h,.66)));
+  // Straight away from the sun, rounding can take the dot just past -1, and the pow below of anything under zero is NaN
+  float h=max(d.y,0.),to=clamp(dot(normalize(d.xz+1e-5),normalize(uSun.xz))*.5+.5,0.,1.); vec3 low=mix(vec3(.62,.52,.64),vec3(1.85,1.02,.52),pow(to,2.2)),c=mix(low,mix(vec3(.12,.25,.56),vec3(.24,.34,.60),to),smoothstep(.0,.60,pow(h,.66)));
   float s=max(dot(d,uSun),0.); c+=vec3(1.5,.70,.28)*(pow(s,10.)*.35+pow(s,60.)*.8)+vec3(4.,2.7,1.6)*pow(s,900.)*6.;
   if(d.y<0.) c=mix(c,mix(vec3(.30,.31,.45),vec3(.95,.62,.48),to*to),smoothstep(0.,-.25,d.y)); return c; }
 vec3 yard(vec3 d){
@@ -42,26 +43,35 @@ float quickShadow(vec3 p){ vec3 c=(uShMat*vec4(p+vec3(0.,uShP.w*2.,0.),1.)).xyz*
 
 // Cloud is worked out at half size. Each surface picks out the samples that were taken in front of it.
 uniform sampler2D uCloud,uDeep; uniform vec2 uShare; uniform float uVeil;
-vec3 veil(vec3 c,float far){ if(uVeil<=0.) return c; vec2 q=gl_FragCoord.xy*uShare-.5,f=fract(q); ivec2 i=ivec2(floor(q)),hi=textureSize(uCloud,0)-1; vec4 s=vec4(0.); float w=0.;
-  for(int y=-1;y<3;y++) for(int x=-1;x<3;x++){ ivec2 j=clamp(i+ivec2(x,y),ivec2(0),hi); vec2 d=abs(vec2(x,y)-f); float k=max(1.6-d.x,0.)*max(1.6-d.y,0.)/(.015+abs(texelFetch(uDeep,j,0).r-far)/far); s+=texelFetch(uCloud,j,0)*k; w+=k; } s/=w; return c*s.a+s.rgb; }
+vec4 cloud(float far){ if(uVeil<=0.) return vec4(0.,0.,0.,1.); vec2 q=gl_FragCoord.xy*uShare-.5,f=fract(q); ivec2 i=ivec2(floor(q)),hi=textureSize(uCloud,0)-1; vec4 s=vec4(0.); float w=0.;
+  for(int y=-1;y<3;y++) for(int x=-1;x<3;x++){ ivec2 j=clamp(i+ivec2(x,y),ivec2(0),hi); vec2 d=abs(vec2(x,y)-f); float k=max(1.6-d.x,0.)*max(1.6-d.y,0.)/(.015+abs(texelFetch(uDeep,j,0).r-far)/far); s+=texelFetch(uCloud,j,0)*k; w+=k; } return s/w; }
+vec3 veil(vec3 c,float far){ vec4 s=cloud(far); return c*s.a+s.rgb; }
+// Whatever is lost in cloud need not be worked out. After any derivatives: those want every pixel still running.
+#define HIDDEN(far) vec4 s=cloud(far); if(s.a<.003){ o=vec4(s.rgb,1.); return; }
 `;
 
-/** Clear, then the sky itself, with the far ranges standing in it. */
-export const BACKDROP = /* glsl */ `
-in vec3 vD; out vec4 o;
-void main(){ vec3 d=normalize(vD); vec3 c=dawn(d); float a=atan(d.x,-d.z),to=dot(normalize(d.xz),normalize(uSun.xz))*.5+.5;
-  c=mix(c,c*1.18+vec3(.08,.04,.03),smoothstep(.52,.78,fbm(vec2(a*2.6+d.y*3.,d.y*26.)))*smoothstep(.02,.10,d.y)*.6);
+/** The sky above the summit, with the far ranges standing in it. The garden's wall turns into this before it goes. */
+const BEYOND = /* glsl */ `
+vec3 beyond(vec3 d){ vec3 c=dawn(d); float a=atan(d.x,-d.z),to=dot(normalize(d.xz),normalize(uSun.xz))*.5+.5;
+  if(d.y>.02) c=mix(c,c*1.18+vec3(.08,.04,.03),smoothstep(.52,.78,fbm(vec2(a*2.6+d.y*3.,d.y*26.)))*smoothstep(.02,.10,d.y)*.6);
   float y=max(d.y,0.); vec3 low=dawn(normalize(vec3(d.x,0.,d.z)));
+  if(d.y<0.) return low;
+  if(y>.125) return c; // no range stands higher
   for(int k=0;k<4;k++){ float n=float(k); vec2 q=vec2(a*(2.6+n*1.5)+n*13.7,n*5.); float r=0.,w=.52,g=1.; for(int i=0;i<6;i++){ float v=1.-abs(2.*vnoise(q)-1.); r+=w*v*v*g; g=clamp(v*1.5,0.,1.); w*=.5; q=q*2.07+3.1; }
     float top=(.118-.026*n)*r-.004*n,in_=smoothstep(top+.0011,top-.0011,y); vec3 far=mix(vec3(.150,.185,.335),vec3(.46,.27,.25),to*to); far=mix(low,far,(.26+.17*n)*smoothstep(0.,.030-.004*n,y)); far+=uSunCol*vec3(.030,.022,.016)*smoothstep(.55,1.,y/max(top,1e-3))*(.3+to); c=mix(c,far,in_); }
-  if(d.y<0.) c=low;
-  o=vec4(veil(c,900.),1.); }`;
+  return c; }
+`;
+
+/** Clear, then the sky itself. */
+export const BACKDROP = /* glsl */ `${BEYOND}
+in vec3 vD; out vec4 o;
+void main(){ o=vec4(veil(beyond(normalize(vD)),900.),1.); }`;
 
 export const GRAVEL = /* glsl */ `
 in vec3 vP; out vec4 o; uniform sampler2D uGrit,uTint;
 float H(vec2 s){ return texture(uH,s).r; }
 void main(){
-  vec3 eye=cameraPosition-vP; float far=length(eye); vec3 V=eye/far; vec2 p=vP.xz,st=p/BED+.5; vec2 gx=dFdx(p),gy=dFdy(p); float wide=max(length(gx),length(gy));
+  vec3 eye=cameraPosition-vP; float far=length(eye); vec3 V=eye/far; vec2 p=vP.xz,st=p/BED+.5; vec2 gx=dFdx(p),gy=dFdy(p); float wide=max(length(gx),length(gy)); HIDDEN(far)
   vec2 e=max(vec2(1.4)/${GRID},wide*.55/BED); float h=H(st); vec3 N=normalize(vec3((H(st-vec2(e.x,0.))-H(st+vec2(e.x,0.)))/(2.*e.x*BED.x),1.,(H(st-vec2(0.,e.y))-H(st+vec2(0.,e.y)))/(2.*e.y*BED.y)));
   vec2 r=.040/BED; float hollow=clamp(((H(st+vec2(r.x,0.))+H(st-vec2(r.x,0.))+H(st+vec2(0.,r.y))+H(st-vec2(0.,r.y)))*.25-h)/.020,-1.,1.);
   // Turned gravel is different gravel
@@ -78,7 +88,7 @@ void main(){
   vec3 c=alb*(sun*max(nl,0.)+irr(n)*vec3(.80,.76,.72)*ao+sun*.05);
   // Quartz
   float q=smoothstep(.93,.99,t.a)*fine*light; vec3 Hv=normalize(uSun+V); if(q>.01) c+=uSunCol*q*pow(max(dot(normalize(n+.35*(hash32(floor(uv*340.))-.5)),Hv),0.),60.)*2.2;
-  o=vec4(veil(c,far),1.); }`;
+  o=vec4(c*s.a+s.rgb,1.); }`;
 
 /**
  * Both a stone in a garden and a mountain above cloud, by way of `uPeak`. All the hard
@@ -149,26 +159,28 @@ float glance(vec3 p){ vec3 c=(uShMat*vec4(p+vec3(0.,uShP.w*2.,0.),1.)).xyz*.5+.5
 out vec3 vP; out vec3 vN; out vec3 vK;`;
 export const MOSS = /* glsl */ `
 in vec3 vP; in vec3 vN; in vec3 vK; out vec4 o; uniform float uBank;
-void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); vec3 V=eye/far,N=normalize(vN); if(dot(N,V)<0.) N=-N; float n=vnoise(vP.xz*4.+3.)*.6+vnoise(vP.xz*9.)*.3,tip=vK.x;
+void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); HIDDEN(far) vec3 V=eye/far,N=normalize(vN); if(dot(N,V)<0.) N=-N; float n=vnoise(vP.xz*4.+3.)*.6+vnoise(vP.xz*9.)*.3,tip=vK.x;
   vec3 alb=mix(vec3(.020,.034,.008),mix(vec3(.120,.180,.028),vec3(.245,.245,.050),smoothstep(.35,.7,n+.3*(vK.y-.5))),tip*tip); if(uBank>.5) alb=vec3(.022,.036,.009)*(.6+.9*vnoise(vP.xz*160.));
-  float nl=dot(N,uSun); vec3 c=alb*(uSunCol*vK.z*(max(nl*.6+.4,0.)+.55*max(-nl,0.)*tip)+env(normalize(N+vec3(0.,1.2,0.)),5.5)*(.35+.75*tip)); o=vec4(veil(c,far),1.); }`;
+  float nl=dot(N,uSun); vec3 c=alb*(uSunCol*vK.z*(max(nl*.6+.4,0.)+.55*max(-nl,0.)*tip)+env(normalize(N+vec3(0.,1.2,0.)),5.5)*(.35+.75*tip)); o=vec4(c*s.a+s.rgb,1.); }`;
 
 export const LEAF = /* glsl */ `
 in vec3 vP; in vec3 vN; in vec2 vK; out vec4 o;
-void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); vec3 V=eye/far,N=normalize(vN); float back=dot(N,V)<0.?1.:0.; if(back>.5) N=-N; vec3 dye=mix(mix(vec3(.50,.030,.012),vec3(.62,.13,.018),smoothstep(.3,.8,vK.y)),vec3(.70,.34,.04),smoothstep(.82,.95,vK.y)); dye*=1.-.35*smoothstep(.5,0.,vK.x);
-  float go=leaves(vP)*sunShadow(vP,vec3(0.,1.,0.)),nl=dot(N,uSun); vec3 c=dye*(uSunCol*go*(max(nl,0.)+.7*max(-nl,0.))+irr(N)); vec3 H=normalize(uSun+V); c+=uSunCol*go*max(nl,0.)*ggx(max(dot(N,H),0.),.42)*.03; o=vec4(veil(c,far),1.); }`;
+void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); HIDDEN(far) vec3 V=eye/far,N=normalize(vN); float back=dot(N,V)<0.?1.:0.; if(back>.5) N=-N; vec3 dye=mix(mix(vec3(.50,.030,.012),vec3(.62,.13,.018),smoothstep(.3,.8,vK.y)),vec3(.70,.34,.04),smoothstep(.82,.95,vK.y)); dye*=1.-.35*smoothstep(.5,0.,vK.x);
+  float go=leaves(vP)*sunShadow(vP,vec3(0.,1.,0.)),nl=dot(N,uSun); vec3 c=dye*(uSunCol*go*(max(nl,0.)+.7*max(-nl,0.))+irr(N)); vec3 H=normalize(uSun+V); c+=uSunCol*go*max(nl,0.)*ggx(max(dot(N,H),0.),.42)*.03; o=vec4(c*s.a+s.rgb,1.); }`;
 
 export const WOOD = /* glsl */ `
 in vec3 vP; in vec3 vN; in vec3 vO; in float vTag; out vec4 o;
-void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); vec3 V=eye/far,N=normalize(vN); vec3 q=vTag<1.5?vO.zxy:vTag<4.5?vO.yxz:normalize(vec3(.842,.539,0.))*0.+vec3(dot(vO,vec3(.842,.539,0.)),dot(vO,vec3(-.539,.842,0.)),vO.z);
+void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); HIDDEN(far) vec3 V=eye/far,N=normalize(vN); vec3 q=vTag<1.5?vO.zxy:vTag<4.5?vO.yxz:normalize(vec3(.842,.539,0.))*0.+vec3(dot(vO,vec3(.842,.539,0.)),dot(vO,vec3(-.539,.842,0.)),vO.z);
   float g=fbm(vec3(q.x*3.,q.yz*62.)+vTag*7.),l=vnoise(vec3(q.x*9.,q.yz*230.)+vTag); vec3 alb=mix(vec3(.20,.115,.056),vec3(.52,.360,.205),smoothstep(.25,.75,g)); alb=mix(alb,vec3(.40,.35,.285),.32)*(.72+.42*l); if(vTag>8.5) alb=vec3(.045,.035,.028)*(.6+.8*step(.5,fract(q.x*190.)));
   if(vTag>1.5&&vTag<4.5) alb*=mix(.62,1.,smoothstep(-.02,.05,vO.y));
-  float go=leaves(vP)*sunShadow(vP,N),nl=dot(N,uSun); vec3 c=alb*(uSunCol*go*max(nl,0.)+irr(N)); vec3 H=normalize(uSun+V); c+=uSunCol*go*max(nl,0.)*ggx(max(dot(N,H),0.),.36)*.018; o=vec4(veil(c,far),1.); }`;
+  float go=leaves(vP)*sunShadow(vP,N),nl=dot(N,uSun); vec3 c=alb*(uSunCol*go*max(nl,0.)+irr(N)); vec3 H=normalize(uSun+V); c+=uSunCol*go*max(nl,0.)*ggx(max(dot(N,H),0.),.36)*.018; o=vec4(c*s.a+s.rgb,1.); }`;
 
 /** A clay wall under a tiled coping, and the trees behind it. None of it is ever in focus. */
-export const WALL = /* glsl */ `
+export const WALL = /* glsl */ `${BEYOND}
 in vec3 vP; in vec3 vN; in vec3 vO; out vec4 o; uniform float uPart;
-void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); vec3 c; vec3 N=normalize(vN);
+void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); vec3 c=vec3(0.); vec3 N=normalize(vN); float gone=smoothstep(.25,.75,uDawn); HIDDEN(far)
+  // On the way up it fades into exactly what stands behind it, so that it can go without a trace
+  if(gone>=1.){ o=vec4(beyond(normalize(-eye))*s.a+s.rgb,1.); return; }
   if(uPart>1.5){ vec2 p=vP.xy; float sway=.05*sin(uTime*.7+p.x*1.3)+.03*sin(uTime*1.9+p.y*3.); p.x+=sway*smoothstep(.5,3.,p.y); float a=fbm(p*1.05+3.),b=fbm(p*3.1+7.),d=vnoise(p*9.); float turn=smoothstep(.38,.66,fbm(p*vec2(.42,.6)+21.)+.16*(b-.5)); vec3 dark=mix(vec3(.010,.019,.006),vec3(.034,.011,.005),turn),lit=turn<.5?mix(vec3(.17,.27,.045),vec3(.46,.33,.045),turn*2.):mix(vec3(.46,.33,.045),vec3(.55,.095,.020),turn*2.-1.);
     float to=max(-uSun.z,0.)*.8+.5; c=mix(dark,lit*to,smoothstep(.36,.76,a*.46+b*.32+d*.22));
     // Single leaves with the sun in them, thrown out of focus: a few that dazzle, and a great many that only glow
@@ -177,7 +189,7 @@ void main(){ vec3 eye=cameraPosition-vP; float far=length(eye); vec3 c; vec3 N=n
   else { vec3 alb; if(uPart>.5){ float r=abs(fract(vP.x*4.6)-.5)*2.; N=normalize(N+vec3((fract(vP.x*4.6)-.5)*-1.8,0.,0.)); alb=vec3(.092,.084,.076)*(.6+.6*vnoise(vP.xz*vec2(9.,30.))); alb*=.45+.55*smoothstep(0.,.35,r); }
     else { float n=fbm(vP.xy*vec2(1.6,1.6)+2.),m=fbm(vP.xy*vec2(6.,1.1)+9.); alb=mix(vec3(.37,.255,.150),vec3(.52,.395,.255),n); alb*=mix(.55,1.,smoothstep(-.05,.34,vP.y+.24*(m-.5))); alb*=mix(1.,.62,smoothstep(.5,.75,m)*smoothstep(.2,.9,vP.y)); alb=mix(alb,vec3(.09,.075,.06),smoothstep(.07,.05,vP.y)); }
     float go=leaves(vP)*sunShadow(vP,N); c=alb*(uSunCol*go*max(dot(N,uSun),0.)+irr(N)*(.55+.45*smoothstep(0.,.5,vP.y))); }
-  c=mix(c,dawn(normalize(-eye)),smoothstep(.25,.75,uDawn)); o=vec4(veil(c,far),1.); }`;
+  if(gone>0.) c=mix(c,beyond(normalize(-eye)),gone); o=vec4(c*s.a+s.rgb,1.); }`;
 
 export const CRANE = /* glsl */ `
 in vec3 vP; in vec3 vN; in vec3 vK; out vec4 o; uniform float uShow;
@@ -190,7 +202,8 @@ export function grit(renderer: THREE.WebGLRenderer, bag: Bag) {
   const raw = new THREE.WebGLRenderTarget(N, N, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
   const keep = () => {
     const t = bag.add(new THREE.WebGLRenderTarget(N, N, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping }));
-    t.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    // The bed is seen nearly edge on: anything less and the far rows smear into one grey.
+    t.texture.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
     return t;
   };
   const run = (body: string, uniforms: Uniforms, to: THREE.WebGLRenderTarget) => {

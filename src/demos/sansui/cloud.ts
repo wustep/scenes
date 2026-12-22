@@ -104,6 +104,7 @@ export class Clouds {
       uCount: { value: 0 },
       uShift: { value: new THREE.Vector2() },
       uHeal: { value: 1 },
+      uUnder: this.under_,
     };
     const pass = (body: string) => bag.add(new Pass(`${world}${TOP} in vec2 vUv; out vec4 o; vec2 here(){ return (vUv-.5)*${SEA}+${MID}; }\n${body}`, own));
 
@@ -122,37 +123,49 @@ export class Clouds {
         for(int i=0;i<10;i++){ float a=float(i)*2.3999632,r=.06+.030*float(i); ao+=max(texture(uTops,vUv+vec2(cos(a),sin(a))*r/${SEA}).r-c.r,0.)/r; }
         o=vec4(c.r,dark,sunShadow(vec3(p.x,c.r+.02,p.y),vec3(0.,1.,0.)),exp(-ao*.22)); }`);
 
-    this.marchPass = pass(/* glsl */ `precision highp sampler3D; uniform sampler2D uField; uniform sampler3D uWisp; uniform vec3 uEye; uniform mat4 uBack;
+    this.marchPass = pass(/* glsl */ `precision highp sampler3D; uniform sampler2D uField; uniform sampler3D uWisp; uniform vec3 uEye; uniform mat4 uBack; uniform vec2 uUnder;
       vec4 at(vec2 p){ vec2 q=(p-${MID})/${SEA}+.5,k=smoothstep(vec2(.5),vec2(.46),abs(q-.5)); float w=k.x*k.y; vec4 f=vec4(0.); if(w>0.) f=texture(uField,q); if(w<1.){ float t=uLevel+lump(p),u=uLevel+lump(p+normalize(uSun.xz)*.34)-.34*uSun.y/length(uSun.xz)+.012; f=mix(vec4(t,u,1.,.85),f,w); } return f; }
-      void main(){ vec4 h=uBack*vec4(vUv*2.-1.,1.,1.); vec3 rd=normalize(h.xyz/h.w-uEye); float stop=min(texelFetch(uDeep,ivec2(gl_FragCoord.xy),0).r,70.),hi=uLevel+.52*uSwell+.06,t=0.;
+      void main(){ vec4 h=uBack*vec4(vUv*2.-1.,1.,1.); vec3 rd=normalize(h.xyz/h.w-uEye); vec4 solid=texelFetch(uDeep,ivec2(gl_FragCoord.xy),0); float u=solid.b>1.5?uUnder.y:solid.b>.5?uUnder.x:0.,ground=min(solid.r,70.),stop=u>0.?70.:ground,hi=uLevel+.52*uSwell+.06,t=0.;
         if(uEye.y>hi){ if(rd.y>-.001){ o=vec4(0.,0.,0.,1.); return; } t=(hi-uEye.y)/rd.y; }
-        t+=.03*ign(gl_FragCoord.xy)*(1.+t*.1); vec3 sum=vec3(0.); float T=1.; float mu=dot(rd,uSun),fwd=.62+1.5*pow(max(mu,0.),5.)+.35*mu*mu; vec2 toward=normalize(uSun.xz);
+        t+=.03*ign(gl_FragCoord.xy)*(1.+t*.1); vec3 sum=vec3(0.),low=vec3(0.); float T=1.,Tl=1.; float mu=dot(rd,uSun),fwd=.62+1.5*pow(max(mu,0.),5.)+.35*mu*mu; vec2 toward=normalize(uSun.xz);
         vec3 above=irr(vec3(0.,1.,0.)),shade=mix(above,vec3(.40,.48,.82),.62); vec3 haze=dawn(normalize(vec3(rd.x,.0,rd.z)));
-        for(int i=0;i<72;i++){ if(t>=stop||T<.012) break; vec3 p=uEye+rd*t; vec4 f=at(p.xz); float d=f.r-p.y; float dt=.020+t*.0024;
+        for(int i=0;i<72;i++){ if(t>=stop||T<.012||Tl<.012) break; vec3 p=uEye+rd*t; vec4 f=at(p.xz); float d=f.r-p.y; float dt=.020+t*.0024;
           if(d>-.05){ vec3 q=vec3(p.x-uDrift.x,p.y*1.4,p.z-uDrift.y); float w=texture(uWisp,q*.72+vec3(0.,uTime*.010,0.)).r*.62+texture(uWisp,q*2.3-vec3(uTime*.013,0.,0.)).r*.38; float rho=smoothstep(.0,.075,d-(1.-w)*.150+.030);
             if(rho>.001){ // The same noise a little nearer the sun: what stands between this and the light
               vec3 qs=q+uSun*vec3(1.,1.4,1.)*.07; float ws=texture(uWisp,qs*.72+vec3(0.,uTime*.010,0.)).r*.62+texture(uWisp,qs*2.3-vec3(uTime*.013,0.,0.)).r*.38,puffed=smoothstep(-.22,.26,w-ws); float up=at(p.xz+toward*.075).r-(p.y+.075*uSun.y/length(uSun.xz)); float face=clamp((d-up)/.075*.55+.5,0.,1.); float lit=smoothstep(-.085,.060,p.y-f.g)*f.b*(.30+.70*face)*(.25+1.05*puffed)*exp(-max(d,0.)*3.4);
               vec3 c=uSunCol*(lit*fwd*.62+.050*exp(-max(d,0.)*4.)*f.b)+shade*(.20+.62*exp(-max(d,0.)*7.))*(.72+.42*puffed)*f.a*.80; float far=1.-exp(-t*t*.0013); c=mix(c,haze,far);
               // The last of it before a solid thing comes in gently, so nothing is cut off at the waterline
-              float a=1.-exp(-rho*40.*dt*smoothstep(0.,.10,stop-t+.02)); sum+=T*a*c; T*=1.-a; } }
+              float a=1.-exp(-rho*40.*dt*smoothstep(0.,.10,(t<ground?ground:stop)-t+.02)); if(t<ground){ sum+=T*a*c; T*=1.-a; } else { low+=Tl*a*c; Tl*=1.-a; } } }
           else dt=max(dt,min(-d*.62/max(-rd.y,.09),.5));
           t+=dt; }
-        o=vec4(sum,T); }`);
+        // Past the garden's ground and walls, by however far the climb has got
+        o=vec4(sum+T*u*low,T*(1.-u+u*Tl)); }`);
 
     // What is not there is a long way off
     const far = new THREE.Mesh(
       bag.add(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3))),
-      bag.add(new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthWrite: false, depthTest: false, vertexShader: 'void main(){ gl_Position=vec4(position.xy,0.,1.); }', fragmentShader: 'out highp vec4 o; void main(){ o=vec4(900.); }' })),
+      bag.add(new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthWrite: false, depthTest: false, vertexShader: 'void main(){ gl_Position=vec4(position.xy,0.,1.); }', fragmentShader: 'out highp vec4 o; void main(){ o=vec4(900.,0.,0.,1.); }' })),
     );
     far.frustumCulled = false;
     far.renderOrder = -1;
     this.solids.add(far);
   }
 
-  /** Adds something to stop the march, sharing the geometry and place of what is drawn. */
-  solid(mesh: THREE.Mesh) {
-    this.stop ??= this.bag.add(new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, side: THREE.DoubleSide, vertexShader: 'out highp vec3 vP; void main(){ vec4 w=modelMatrix*vec4(position,1.); vP=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }', fragmentShader: 'in highp vec3 vP; out highp vec4 o; void main(){ o=vec4(length(vP-cameraPosition)); }' }));
-    const m = new THREE.Mesh(mesh.geometry, this.stop);
+  /**
+   * Adds something to stop the march, sharing the geometry and place of what is drawn. Ground and walls are only there
+   * in the garden: by `under`, the march is let past them, so that cloud closes over them before they are taken away.
+   */
+  solid(mesh: THREE.Mesh, goes: 'ground' | 'wall' | null = null) {
+    const k = goes === 'wall' ? 2 : goes ? 1 : 0;
+    this.stops[k] ??= this.bag.add(
+      new THREE.ShaderMaterial({
+        glslVersion: THREE.GLSL3,
+        side: THREE.DoubleSide,
+        vertexShader: 'out highp vec3 vP; void main(){ vec4 w=modelMatrix*vec4(position,1.); vP=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }',
+        fragmentShader: `in highp vec3 vP; out highp vec4 o; void main(){ o=vec4(length(vP-cameraPosition),0.,${k}.,1.); }`,
+      }),
+    );
+    const m = new THREE.Mesh(mesh.geometry, this.stops[k]);
     m.matrixAutoUpdate = false;
     m.frustumCulled = false;
     m.matrix = mesh.matrixWorld;
@@ -161,7 +174,13 @@ export class Clouds {
     this.solids.add(m);
     return m;
   }
-  private stop?: THREE.ShaderMaterial;
+  private readonly stops: THREE.ShaderMaterial[] = [];
+  private readonly under_ = { value: new THREE.Vector2() };
+
+  /** How much of what lies past the garden's ground, and past its walls, is seen: each from 0 to 1. */
+  under(ground: number, wall: number) {
+    this.under_.value.set(ground, wall);
+  }
 
   /** `level` is where the top of it lies, `swell` how heaped it is. */
   render(dt: number, camera: THREE.PerspectiveCamera, level: number, swell: number, wind: THREE.Vector2, heal: number) {

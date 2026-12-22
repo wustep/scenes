@@ -26,6 +26,10 @@ const ROCKS: StoneSpec[] = [
   { x: 2.3, z: -1.02, r: 0.31, h: 0.3, lean: [0.14, 0.06], taper: 0.7, seed: 41, isle: [0.06, 0.06, 0.44, 5.2] },
 ];
 const LEAVES = 26;
+const PITCH: [number, number] = [0.09, 1.25];
+const RADIUS: [number, number] = [3.2, 10];
+/** Shallow enough to keep the wall and the near gravel soft, deep enough for every stone at once to be sharp. */
+const APERTURE = 0.006;
 
 export function createSansui({ renderer, canvas, twist, calm }: DemoContext): Demo {
   const bag = new Bag();
@@ -37,10 +41,10 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
     yaw: -0.1,
     pitch: 0.27,
     yawRange: 0.8,
-    pitchRange: [0.09, 1.25],
-    radiusRange: [3.2, 10],
+    pitchRange: PITCH,
+    radiusRange: RADIUS,
   });
-  const look = defaultLook({ exposure: 1.45, aperture: 0.012, maxBlur: 0.012, bloom: 0.05, ao: 0.9, aoRadius: 0.3, vignette: 0.45, grain: 0.022, contrast: 1.2, saturation: 1.16 });
+  const look = defaultLook({ exposure: 1.45, aperture: APERTURE, maxBlur: 0.012, bloom: 0.05, ao: 0.9, aoRadius: 0.3, vignette: 0.45, grain: 0.022, contrast: 1.2, saturation: 1.16 });
   look.shadowTint.setRGB(0.97, 0.99, 1.03);
   look.highTint.setRGB(1.01, 1.0, 0.975);
 
@@ -131,7 +135,7 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
   );
   gravel.frustumCulled = false;
   scene.add(gravel);
-  const floor = clouds.solid(new THREE.Mesh(bag.add(new THREE.PlaneGeometry(30, 24).rotateX(-Math.PI / 2)), plain));
+  const floor = clouds.solid(new THREE.Mesh(bag.add(new THREE.PlaneGeometry(30, 24).rotateX(-Math.PI / 2)), plain), 'ground');
 
   // ---- The wall, the trees, and the sky that takes their place
 
@@ -143,7 +147,7 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
     scene.add(m);
     return m;
   });
-  const stops = [floor, clouds.solid(walls[0]), clouds.solid(walls[2])];
+  const stops = [floor, clouds.solid(walls[0], 'wall'), clouds.solid(walls[2], 'wall')];
   const backdrop = new THREE.Mesh(
     bag.add(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3))),
     material(/* glsl */ `out vec3 vD; uniform mat4 uBack; uniform vec3 uEye; void main(){ vec4 h=uBack*vec4(position.xy,1.,1.); vD=h.xyz/h.w-uEye; gl_Position=vec4(position.xy,1.,1.); }`, BACKDROP, { uBack: { value: new THREE.Matrix4() }, uEye: { value: new THREE.Vector3() } }, { depthWrite: false }),
@@ -211,12 +215,30 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
 
   let up = twist;
   let morph = twist ? 1 : 0;
+  // The camera's goal is carried from one view to the other along an S-curve. Set all at once, the camera would
+  // set off at full speed the moment the switch is thrown.
+  const shot = () => ({ y: orbit.target.y, z: orbit.target.z, pitch: orbit.pitch, radius: orbit.radius });
+  const glide = { from: shot(), to: shot(), u: 1 };
+  const aim = (g: ReturnType<typeof shot>) => {
+    orbit.target.set(0.05, g.y, g.z);
+    orbit.pitch = g.pitch;
+    orbit.radius = g.radius;
+  };
   const view = (on: boolean) => {
-    orbit.target.set(0.05, on ? 0.42 : 0.24, on ? -0.1 : 0.05);
-    orbit.pitch = on ? 0.17 : 0.27;
-    orbit.radius = on ? 8.3 : 7.6;
+    glide.from = shot();
+    glide.to = { y: on ? 0.42 : 0.24, z: on ? -0.1 : 0.05, pitch: on ? 0.17 : 0.27, radius: on ? 8.3 : 7.6 };
+    glide.u = 0;
+  };
+  const carry = (dt: number) => {
+    if (glide.u >= 1) return;
+    glide.u = Math.min(1, glide.u + dt / 2.5);
+    const e = smooth(0, 1, glide.u);
+    const { from: a, to: b } = glide;
+    aim({ y: lerp(a.y, b.y, e), z: lerp(a.z, b.z, e), pitch: lerp(a.pitch, b.pitch, e), radius: lerp(a.radius, b.radius, e) });
   };
   view(up);
+  glide.u = 1;
+  aim(glide.to);
   orbit.snap();
   if (up) flock.enter(true);
 
@@ -236,8 +258,8 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
     look.exposure = lerp(1.45, 1.12, d);
     look.shadowTint.setRGB(lerp(0.97, 0.93, d), lerp(0.99, 0.985, d), lerp(1.03, 1.09, d));
     look.highTint.setRGB(lerp(1.01, 1.03, d), 1, lerp(0.975, 0.94, d));
-    look.aperture = lerp(0.012, 0, smooth(0.1, 0.5, morph));
-    look.ao = lerp(0.9, 0, smooth(0.2, 0.5, morph));
+    look.aperture = lerp(APERTURE, 0, smooth(0.1, 0.42, morph));
+    look.ao = lerp(0.9, 0, smooth(0.16, 0.42, morph));
     look.bloom = lerp(0.05, 0.085, d);
     look.contrast = lerp(1.2, 1.24, d);
     look.saturation = lerp(1.16, 1.3, d);
@@ -474,6 +496,34 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
   };
 
   const count = () => clamp(Math.round(state.tines), 3, BIRDS);
+
+  /**
+   * In focus are the stones, all of them, wherever they have been moved and however near you are: focused between the
+   * nearest and the furthest, so that both are as sharp as each other.
+   */
+  const middle = new THREE.Vector3();
+  const focus = () => {
+    let near = Infinity;
+    let far = 0;
+    stones.forEach((m, i) => {
+      const d = camera.position.distanceTo(middle.set(m.position.x, ROCKS[i].h * 0.45, m.position.z));
+      near = Math.min(near, d);
+      far = Math.max(far, d);
+    });
+    return (2 * near * far) / (near + far);
+  };
+
+  /** Turning or zooming while the camera glides moves both ends of the glide, so neither is undone. */
+  const nudge = (move: () => void) => {
+    const was = shot();
+    move();
+    if (glide.u >= 1) return;
+    const now = shot();
+    for (const g of [glide.from, glide.to]) {
+      g.pitch = clamp(g.pitch + now.pitch - was.pitch, PITCH[0], PITCH[1]);
+      g.radius = clamp((g.radius * now.radius) / was.radius, RADIUS[0], RADIUS[1]);
+    }
+  };
   bed.comb(0, true);
   if (!twist && !calm) {
     // Arrive as the last of it is being combed
@@ -484,8 +534,12 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
   const step = (dt: number, t: number) => {
     U.uTime.value = t;
     morph = clamp(morph + (up ? dt : -dt) / 3.1);
-    const garden = morph < 0.62;
+    // The ground is drawn until the cloud has closed over it, and the wall until it has turned to sky. One goes before
+    // the other comes in: what lies past each costs as much to find as either does to draw.
+    const ground = morph < 0.48;
+    const garden = morph < 0.56;
     wind.set(state.breeze, state.breeze * 0.16);
+    carry(dt);
     orbit.step(dt);
     light();
     moveStone(dt);
@@ -507,20 +561,30 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
     }
     craneMat.uniforms.uShow.value = smooth(0.55, 0.8, morph);
 
-    gravel.visible = foliage.visible = leafShade.visible = tool.visible = toolShade.visible = garden;
-    for (const o of [...walls, ...banks, ...stops]) o.visible = garden;
+    gravel.visible = foliage.visible = leafShade.visible = tool.visible = toolShade.visible = floor.visible = ground;
+    for (const o of banks) o.visible = ground;
+    for (const o of [...walls, ...stops.slice(1)]) o.visible = garden;
+    // The moss goes down into the gravel as the cloud comes up. Looked at past the foot of a stone, it would be left out.
+    for (const o of banks) o.position.y = -0.14 * smooth(0.26, 0.46, morph);
     skein.visible = skeinShade.visible = morph > 0.4;
     backdrop.visible = morph > 0;
     shadow.render(renderer, casters);
 
-    U.uVeil.value = morph > 0 ? 1 : 0;
-    if (morph > 0) {
-      const cover = lerp(0.55, 1.35, state.cover);
-      clouds.render(dt, camera, lerp(-0.5, 0.06 + 0.2 * state.cover, smooth(0.0, 0.55, morph)), 0.56 * cover * smooth(0.05, 0.6, morph) + 0.05, wind.multiplyScalar(0.55), bed.level ? 0.5 : 7.5);
+    // The ground goes out from under the cloud as it comes up, so that everything on it is gone before it is hidden.
+    // Then the far sea comes in behind the wall, once the wall has turned to sky.
+    clouds.under(smooth(0.3, 0.48, morph), smooth(0.48, 0.56, morph));
+    const level = lerp(-0.5, 0.06 + 0.2 * state.cover, smooth(0.0, 0.55, morph));
+    const swell = 0.56 * lerp(0.55, 1.35, state.cover) * smooth(0.05, 0.6, morph) + 0.05;
+    // Until the highest of it is up through the ground there is nothing to see, and nothing to work out
+    const seen = morph > 0 && (level + 0.52 * swell + 0.06 > -0.01 || morph > 0.32);
+    U.uVeil.value = seen ? 1 : 0;
+    if (!seen) clouds.wakes.length = 0;
+    else {
+      clouds.render(dt, camera, level, swell, wind.multiplyScalar(0.55), bed.level ? 0.5 : 7.5);
       (backdrop.material.uniforms.uBack.value as THREE.Matrix4).multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
       (backdrop.material.uniforms.uEye.value as THREE.Vector3).copy(camera.position);
     }
-    look.focus = orbit.distance + 0.15;
+    look.focus = focus();
   };
 
   const setTines = (v: number) => {
@@ -591,8 +655,8 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
       hand = up ? 'lead' : 'rake';
       return true;
     },
-    orbit: (dx, dy) => orbit.drag(dx, dy),
-    zoom: (d) => orbit.zoom(d),
+    orbit: (dx, dy) => nudge(() => orbit.drag(dx, dy)),
+    zoom: (d) => nudge(() => orbit.zoom(d)),
     resize: (a) => orbit.resize(a),
     dispose: () => {
       delete canvas.dataset.cursor;
