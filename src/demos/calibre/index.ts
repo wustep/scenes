@@ -845,9 +845,12 @@ export function createCalibre({ renderer, canvas, twist, calm }: DemoContext): D
   const line = U.uWipe.value as THREE.Vector3;
   function plate(i: number) {
     if (i === state.plating) return;
-    plateA.copy(plateB);
+    // Picked again before the line has crossed: the new wipe starts over whichever plating covers more of the movement
+    if (wipe >= 0) {
+      plateA.copy(plateB);
+      line.y = line.z;
+    }
     plateB.fromArray(PLATINGS[i].colour);
-    line.y = line.z;
     line.z = PLATINGS[i].label === 'Sapphire' ? 1 : 0;
     wipe = -4.4;
     state.plating = i;
