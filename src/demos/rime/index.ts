@@ -862,10 +862,10 @@ export function createRime({ renderer, canvas, twist, calm }: DemoContext): Demo
       for (let i = 0; i < 21; i++) shF[i] = -y[i] * 1.5 * state.wobble;
     }
     if (p.type === 'up') {
-      const quick = holding && moved < 0.03 && performance.now() - since < 380 && blown > 0.7;
+      const quick = holding && !p.cancel && moved < 0.03 && performance.now() - since < 380 && blown > 0.7;
       if (quick && soft > 0.3) touchOff(holdDir, false);
       else if (quick && (cracks += 1) > 1.4) touchOff(holdDir, true);
-      else if (holding && frozen && moved < 0.03) {
+      else if (holding && frozen && !p.cancel && moved < 0.03) {
         taps[tapIndex].set(holdDir.x, holdDir.y, holdDir.z, 0);
         tapsT[tapIndex].set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).projectOnPlane(holdDir).normalize();
         tapIndex = (tapIndex + 1) % TAPS;
@@ -933,7 +933,7 @@ export function createRime({ renderer, canvas, twist, calm }: DemoContext): Demo
       },
     },
     params: [
-      { key: 'filmNm', get: () => (U.uThick.value as number) * 560, set: (v) => (state.film = clamp((v / 560) * state.size ** 2, 0.05, 1)), min: 60, max: 560, digits: 0 },
+      { key: 'filmNm', get: () => (U.uThick.value as number) * 560, set: (v) => (state.film = clamp((v / 560) * state.size ** 2, 0.12, 1)), min: 60, max: 560, digits: 0 },
       { key: 'radiusMm', get: () => radius.x * 90, set: (v) => (state.size = v / 90), min: 56, max: 102, digits: 0 },
       {
         key: 'sunElevation',

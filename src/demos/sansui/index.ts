@@ -587,8 +587,11 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
     look.focus = focus();
   };
 
+  // The knob turns smoothly and the rake follows in whole tines. Keys and small scrolls add up until they reach the next one.
+  let turned: number = state.tines;
   const setTines = (v: number) => {
-    const n = clamp(Math.round(v), 3, BIRDS);
+    turned = clamp(v, 3, BIRDS);
+    const n = Math.round(turned);
     if (n === state.tines) return;
     state.tines = n;
     tool.geometry.dispose();
@@ -603,7 +606,7 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
     controls: [
       { kind: 'dial', label: 'Sun', get: () => state.azimuth, set: (v) => (state.azimuth = v) },
       { kind: 'wheel', label: 'Cover', ends: ['Clear', 'Deep'], min: 0, max: 1, get: () => state.cover, set: (v) => (state.cover = v) },
-      { kind: 'knob', label: 'Tines', min: 3, max: BIRDS, get: () => state.tines, set: setTines, read: (v) => String(Math.round(v)) },
+      { kind: 'knob', label: 'Tines', min: 3, max: BIRDS, get: () => turned, set: setTines, read: (v) => String(Math.round(v)) },
       { kind: 'knob', label: 'Breeze', min: 0, max: 1, get: () => state.breeze, set: (v) => (state.breeze = v) },
       { kind: 'hold', label: 'Level', set: (on) => (bed.level = on) },
     ],
@@ -620,10 +623,10 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
       { key: 'place', get: () => (up ? 'above the clouds' : 'the garden') },
       { key: 'pattern', get: () => PATTERNS[bed.pattern].toLowerCase() },
       { key: 'raked', get: () => `${raked.toFixed(1)} m` },
-      { key: 'tines', get: () => state.tines, set: setTines, min: 3, max: BIRDS, digits: 0 },
+      { key: 'tines', get: () => turned, set: setTines, min: 3, max: BIRDS, digits: 0 },
       { key: 'cover', get: () => state.cover, set: (v) => (state.cover = v), min: 0, max: 1, digits: 2 },
       { key: 'breeze', get: () => state.breeze, set: (v) => (state.breeze = v), min: 0, max: 1, digits: 2 },
-      { key: 'sun', get: () => state.azimuth, set: (v) => (state.azimuth = v), min: -3.14, max: 3.14, digits: 2 },
+      { key: 'sun', get: () => Math.atan2(Math.sin(state.azimuth), Math.cos(state.azimuth)), set: (v) => (state.azimuth += Math.atan2(Math.sin(v - state.azimuth), Math.cos(v - state.azimuth))), min: -3.14, max: 3.14, digits: 2 },
       { key: 'climb', get: () => morph, digits: 2 },
     ],
     update: step,
@@ -633,6 +636,8 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
         if (hand === 'stone') moved.forEach((i) => bed.ring(i));
         moved.clear();
         hand = null;
+        // A finger that lifts is gone. Nothing will say it has left the gravel.
+        if (!matchMedia('(hover: hover)').matches) over = false;
         return true;
       }
       if (met && hand) goal.set(hit.x, 0, hit.z);
