@@ -543,7 +543,8 @@ export class Cloth {
       const ax = x[r] - x[l], ay = x[r + 1] - x[l + 1], az = x[r + 2] - x[l + 2];
       const bx = x[d] - x[u], by = x[d + 1] - x[u + 1], bz = x[d + 2] - x[u + 2];
       const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
-      const g = 1 + air.gust * (Math.sin(x[q] * 1.7 + time * 2.3) * Math.sin(x[q + 1] * 1.3 - time * 1.7) + 0.6 * Math.sin(x[q + 1] * 3.1 + x[q + 2] * 2.3 + time * 4.1));
+      // Slow swells, not flurries
+      const g = 1 + air.gust * (Math.sin(x[q] * 1.7 + time * 1.15) * Math.sin(x[q + 1] * 1.3 - time * 0.85) + 0.6 * Math.sin(x[q + 1] * 3.1 + x[q + 2] * 2.3 + time * 2.05));
       const rx = air.x * g - v[q], ry = air.y * g - v[q + 1], rz = air.z * g - v[q + 2];
       const n = ((rx * nx + ry * ny + rz * nz) * cloth.air) / (nx * nx + ny * ny + nz * nz + 1e-12);
       f[q] = nx * n + rx * c;
