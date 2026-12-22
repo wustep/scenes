@@ -1,19 +1,23 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { NOISE, SHADOW } from '../core/glsl';
-import { Bag, SkyBake, SunShadow, clamp, lerp, patchPhysical, rng, smooth, type Uniforms } from '../core/gpu';
-import { Orbit } from '../core/orbit';
-import { defaultLook } from '../core/post';
-import { bar, circle, crossings, cut, extrude, gear, ringPoints, trace, turn, union, type P2 } from '../core/shapes';
-import type { Demo, DemoContext, PointerInfo } from '../core/types';
+import { Bag, SkyBake, SunShadow, clamp, lerp, patchPhysical, rng, smooth, type Uniforms } from '../../core/gpu';
+import { Orbit } from '../../core/orbit';
+import { defaultLook } from '../../core/post';
+import { bar, circle, crossings, cut, extrude, gear, ringPoints, trace, turn, union, type P2 } from '../../core/shapes';
+import type { Demo, DemoContext, PointerInfo } from '../../core/types';
+import { FINISH, METAL_PARS, PLATINGS, SPILL, STUDIO, WIPE, type MetalOptions } from './finish';
 
 /*
  * A hand-wound watch movement, in millimetres, scaled down for the scene.
  *
  * The train is real: tooth counts set the ratios, pitch circles touch, and the
- * escapement releases one tooth per beat. Finishes are done the way a workshop
- * would: Geneva stripes, perlage, snailing and sunrays are brush directions, and
- * each one stretches the reflection of the lamps across its own grain.
+ * escapement releases one tooth per beat. It runs on its mainspring, so it slows
+ * and stops unless somebody winds it. It can regulate itself with a plain lever
+ * escapement, or with a flying tourbillon: the same parts at half the size, riding
+ * in a cage that the fourth wheel carries round once a minute.
+ *
+ * Metal reflects metal. A small cube map in the middle of the movement is redrawn
+ * one face per frame, and everything that is not facing the lamps looks into it.
  */
 
 const MM = 0.2;
@@ -27,80 +31,14 @@ const ESCAPE: P2 = [-1.3, -7.38];
 const PALLET: P2 = [-3.7, -6.48];
 const BALANCE: P2 = [-7.0, -4.98];
 const CROWNWHEEL: P2 = [0.1, 6.9];
+const LEVER = 0;
+const TOURBILLON = 1;
+// The cage meshes with the fourth wheel, and carries a half-size copy of the escapement around a fixed one
+const CAGE_R = 5.6;
+const caged = (p: P2): P2 => [(p[0] - BALANCE[0]) * 0.5, (p[1] - BALANCE[1]) * 0.5];
+const onCage = (p: P2): P2 => [BALANCE[0] + p[0], BALANCE[1] + p[1]];
+const PROBE = new THREE.Vector3(-6, 2.3, -2.2);
 const between = (a: P2, b: P2) => Math.atan2(b[1] - a[1], b[0] - a[0]);
-
-const STUDIO = /* glsl */ `
-${NOISE}
-uniform vec3 uSun;
-float card(vec3 d,vec3 c,vec2 h,float soft){ vec3 r=normalize(cross(vec3(0.,1.,0.),c)),u=cross(c,r); float k=dot(d,c); if(k<=0.) return 0.; vec2 q=vec2(dot(d,r),dot(d,u))/k; vec2 e=smoothstep(h+soft,h-soft,abs(q)); return e.x*e.y; }
-vec3 sky(vec3 d){
-  vec3 c=mix(vec3(.020,.017,.015),vec3(.060,.058,.062),smoothstep(-.2,1.,d.y));
-  vec2 l=normalize(uSun.xz); vec3 side=vec3(-l.y,0.,l.x);
-  // Key: a big tungsten softbox with a hot centre
-  vec3 k=normalize(vec3(l.x*.80,.86,l.y*.80)); vec3 r=normalize(cross(vec3(0.,1.,0.),k)); vec3 u=cross(k,r); vec2 q=vec2(dot(d,r),dot(d,u))/max(dot(d,k),1e-3);
-  c+=vec3(1.,.90,.77)*card(d,k,vec2(.60,.36),.05)*(1.7+10.5*exp(-dot(q-vec2(.12,.04),q-vec2(.12,.04))*9.));
-  // Fill: a tall cool strip, and a low one behind the camera
-  vec3 f=normalize(vec3(-l.x*.9+side.x*.5,.42,-l.y*.9+side.z*.5)); c+=vec3(.62,.80,1.)*card(d,f,vec2(.10,.62),.02)*5.2;
-  vec3 g=normalize(vec3(side.x+l.x*.25,.62,side.z+l.y*.25)); c+=vec3(1.,.90,.78)*card(d,g,vec2(.16,.50),.03)*3.4;
-  vec3 h=normalize(vec3(-side.x+l.x*.5,.20,-side.z+l.y*.5)); c+=vec3(1.,.70,.42)*card(d,h,vec2(.55,.07),.02)*4.0;
-  // A graded wash low on the far wall, so flat faces have something to mirror at a glance
-  float back=dot(normalize(d.xz+1e-5),l); c+=mix(vec3(.95,.62,.36),vec3(1.,.86,.72),smoothstep(0.,.5,d.y))*2.3*smoothstep(-.25,.95,back)*smoothstep(-.02,.12,d.y)*smoothstep(.62,.16,d.y);
-  c+=vec3(.95,.93,.92)*.30*smoothstep(.86,.97,d.y);
-  vec3 floor_=mix(vec3(.24,.19,.15),vec3(.018,.020,.018),smoothstep(0.,-.7,d.y))*(.6+.8*smoothstep(-.4,1.,back));
-  return mix(c,floor_,smoothstep(.0,-.06,d.y));
-}`;
-
-const METAL_PARS = /* glsl */ `
-${NOISE}
-${SHADOW}
-varying vec3 vOX,vOY,vOZ;
-uniform float uRose,uDim;
-vec3 gB=vec3(0.); float gSpread=0.; float gVis=1.; float gDark=1.;
-vec3 brushed(vec3 V,vec3 N,float r){
-  if(gSpread<.001) return getIBLRadiance(V,N,r);
-  vec3 s=vec3(0.); float w=0.;
-  for(int i=-4;i<=4;i++){ float x=float(i)*.25; float k=exp(-x*x*2.4); s+=k*getIBLRadiance(V,normalize(N+gB*x*gSpread),r); w+=k; }
-  return s/w;
-}
-// Lay a grain: t is the brush direction in the part's own plane, n is scratch noise in -.5...5
-void grain(inout vec3 N,vec2 t,float n,float amp,float spread){
-  vec3 T=normalize(vOX*t.x+vOZ*t.y); gB=normalize(cross(N,T)); gSpread=spread; N=normalize(N+gB*n*amp); }
-float fade(float f){ return smoothstep(.9,.25,fwidth(f)); }
-float scratch(float a,float b){ return vnoise(vec2(a,b))*.6+vnoise(vec2(a*2.7,b*1.3+9.))*.4-.5; }
-`;
-
-// Lamp spill on the wall behind the bench. The bench fades into it, so there is no horizon.
-const SPILL = /* glsl */ `
-vec3 spill(vec3 d){ vec3 c=normalize(vec3(.30,.16,-1.)); float g=max(dot(d,c),0.); return vec3(.0050,.0058,.0062)+vec3(.030,.021,.0145)*pow(g,5.)+vec3(.030,.020,.012)*pow(g,26.); }`;
-
-type Finish = 'polish' | 'geneva' | 'perlage' | 'snail' | 'sunray' | 'grain' | 'matte';
-
-const FINISH: Record<Finish, string> = {
-  polish: `normal=normalize(normal+(vnoise(vOPos*3.1)-.5)*.010*vOX);`,
-  matte: `float n=vnoise(vOPos*26.)-.5; normal=normalize(normal+n*.05*vOX);`,
-  grain: `if(vONrm.y>.9){ float c=vOPos.z*17.; grain(normal,vec2(1.,0.),scratch(c,vOPos.x*.35)*fade(c),.10,.30); }`,
-  snail: `if(vONrm.y>.9){ float r=length(vOPos.xz); vec2 e=vOPos.xz/max(r,1e-4); float a=atan(e.y,e.x); float c=r*21.; grain(normal,vec2(-e.y,e.x),scratch(c,a*2.)*fade(c),.09,.30); }`,
-  sunray: `if(vONrm.y>.9){ float r=length(vOPos.xz); vec2 e=vOPos.xz/max(r,1e-4); float a=atan(e.y,e.x)+r*.10; float c=a*62.; grain(normal,vec2(cos(a-r*.10+.35),sin(a-r*.10+.35)),scratch(c,r*.4)*fade(c),.10,.34); }`,
-  geneva: `if(vONrm.y>.9){
-      vec2 q=mat2(.829,.559,-.559,.829)*vOPos.xz; const float W=1.55; float id=floor(q.x/W); float s=fract(q.x/W)*2.-1.;
-      float R=1.35; float y=q.y-sqrt(max(R*R-s*s*W*W*.25,0.)); float ang=asin(clamp(s*W*.5/R,-1.,1.));
-      vec2 t=vec2(cos(ang),-sin(ang)); t=transpose(mat2(.829,.559,-.559,.829))*t; float c=y*15.;
-      vec3 X=normalize(vOX*.829+vOZ*(-.559)); normal=normalize(normal+X*s*.12);
-      grain(normal,t,scratch(c,id*7.3+s*.4)*fade(c),.11,.20);
-      gDark*=1.-.30*smoothstep(.90,1.,abs(s)); }`,
-  perlage: `if(vONrm.y>.9){
-      const float G=.80; const float R=.60; vec2 p=vOPos.xz; vec2 g=p/vec2(G,G*.866); vec2 i0=floor(g); float best=-1e9; vec2 bc=vec2(0.);
-      for(int y=-1;y<=1;y++) for(int x=-2;x<=2;x++){ vec2 i=i0+vec2(x,y); vec2 c=(i+vec2(.5*mod(i.y,2.),0.)+.5)*vec2(G,G*.866)+(hash22(i)-.5)*.045; if(length(p-c)<R){ float o=i.y*64.+i.x; if(o>best){ best=o; bc=c; } } }
-      vec2 e=p-bc; float r=length(e); e/=max(r,1e-4); float c=r*34.;
-      if(best>-1e8){ grain(normal,vec2(-e.y,e.x),scratch(c,best)*fade(c),.12,.42); gDark*=1.-.34*smoothstep(.86,1.,r/R)-.12*smoothstep(.12,.0,r); } }`,
-};
-
-interface MetalOptions {
-  finish?: Finish;
-  roughness?: number;
-  /** Responds to the rhodium to rose gold slider. */
-  plated?: boolean;
-}
 
 interface Part {
   node: THREE.Group;
@@ -115,6 +53,10 @@ interface Part {
   /** Radians of balance phase per radian of finger, for scrubbing the train. */
   ratio: number;
   name: string;
+  /** Belongs to one escapement only. */
+  only?: number;
+  /** Rides on the tourbillon cage. */
+  rides?: boolean;
 }
 
 export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
@@ -134,9 +76,21 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   look.shadowTint.setRGB(0.98, 0.99, 1.03);
   look.highTint.setRGB(1.02, 1.0, 0.965);
 
-  const state = { azimuth: -0.62, elevation: 0.95, rate: 1, rose: 0, spread: 0.84, amplitude: 4.4, exposure: 1.25 };
+  const state = { azimuth: -0.62, elevation: 0.95, rate: 1, plating: 0, escapement: TOURBILLON, regulate: 0, reserve: 0.82, spread: 0.84, amplitude: 4.4, exposure: 1.25 };
   const shadow = bag.add(new SunShadow(2048, 4.6, 16, 0.05, 0.014));
-  const U: Uniforms = { ...shadow.uniforms, uSun: { value: new THREE.Vector3(0, 1, 0) }, uRose: { value: 0 }, uDim: { value: 0.34 }, uTime: { value: 0 } };
+  const U: Uniforms = { ...shadow.uniforms, uSun: { value: new THREE.Vector3(0, 1, 0) }, uDim: { value: 0.34 }, uTime: { value: 0 } };
+  // Two copies, so that one can be read while the other is drawn, and reflections can hold reflections
+  const nearRT = [0, 1].map(() => bag.add(new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter })));
+  const near = new THREE.CubeCamera(0.02, 60, nearRT[0]);
+  near.coordinateSystem = renderer.coordinateSystem;
+  near.updateCoordinateSystem();
+  near.position.copy(PROBE).multiplyScalar(MM);
+  near.updateMatrixWorld(true);
+  U.uNear = { value: nearRT[0].texture };
+  U.uNearAt = { value: near.position };
+  U.uPlateA = { value: new THREE.Vector3(...PLATINGS[0].colour) };
+  U.uPlateB = { value: new THREE.Vector3(...PLATINGS[0].colour) };
+  U.uWipe = { value: new THREE.Vector3(9, 0, 0) };
   const studio = bag.add(new SkyBake(renderer, STUDIO, { uSun: U.uSun }, 512));
 
   // ---- Materials --------------------------------------------------------
@@ -149,14 +103,14 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
       uniforms: U,
       vertexPars: 'varying vec3 vOX,vOY,vOZ;',
       vertex: FRAME,
-      pars: METAL_PARS,
-      surface: `${FINISH[finish]}
-        ${o.plated ? 'diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.93,.60,.43),uRose);' : ''}
+      pars: o.plated ? METAL_PARS + WIPE : METAL_PARS,
+      surface: `${o.plated ? 'if(clearAt(vWPos)>.5) discard;' : ''} ${FINISH[finish]}
+        ${o.plated ? 'diffuseColor.rgb=mix(uPlateA,uPlateB,wiped(vWPos));' : ''}
         float smudge=fbm3(vOPos.xz*.42+vOPos.y); roughnessFactor*=.86+.36*smudge;
         gVis=sunShadow(vWPos,normalize(vONrm.x*vec3(vOX)+vONrm.y*vOY+vONrm.z*vOZ)*mat3(viewMatrix));`,
       sun: 'gVis',
       radiance: 'brushed(geometryViewDir,geometryNormal,material.roughness)',
-      final: 'outgoingLight*=mix(uDim,1.,gVis)*gDark;',
+      final: `outgoingLight*=gDark;${o.plated ? ' outgoingLight+=wipeLine(vWPos);' : ''}`,
     });
   };
   const FRAME = 'mat3 mv3=mat3(modelViewMatrix); vOX=normalize(mv3*vec3(1.,0.,0.)); vOY=normalize(mv3*vec3(0.,1.,0.)); vOZ=normalize(mv3*vec3(0.,0.,1.));';
@@ -174,8 +128,39 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     snailed: metal([0.7, 0.68, 0.65], { finish: 'snail', roughness: 0.18 }),
     brushed: metal([0.44, 0.445, 0.455], { finish: 'snail', roughness: 0.26 }),
     blued: metal([0.016, 0.046, 0.235], { roughness: 0.1 }),
-    dark: metal([0.12, 0.115, 0.11], { finish: 'matte', roughness: 0.5 }),
+    silver: metal([0.8, 0.79, 0.77], { finish: 'snail', roughness: 0.3 }),
+    ink: metal([0.03, 0.03, 0.034], { finish: 'matte', roughness: 0.5 }),
   };
+
+  // Grown sapphire, for bridges you can see the train through. The stripes are still cut into it, and its edges are ground.
+  const sapphire = patchPhysical(
+    new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, ior: 1.77, transmission: 1, thickness: 0.2, dispersion: 2, attenuationColor: new THREE.Color(0.5, 0.76, 1), attenuationDistance: 0.42 }),
+    {
+      key: 'calibre-sapphire',
+      uniforms: U,
+      vertexPars: 'varying vec3 vOX,vOY,vOZ;',
+      vertex: FRAME,
+      pars: 'varying vec3 vOX,vOY,vOZ; float gEdge=0.;' + WIPE,
+      surface: `if(clearAt(vWPos)<.5) discard;
+        gEdge=1.-smoothstep(.25,.6,abs(vONrm.y)); roughnessFactor=mix(roughnessFactor,.42,gEdge);
+        if(vONrm.y>.9){ float q=dot(vOPos.xz,vec2(.829,-.559))/1.55; float s=fract(q)*2.-1.; normal=normalize(normal+normalize(vOX*.829-vOZ*.559)*s*.13*smoothstep(1.,.96,abs(s))); }`,
+      final: `vec3 ground=getIBLIrradiance(normal)*vec3(.78,.94,1.06)*.58; outgoingLight=mix(outgoingLight,ground+outgoingLight*.35,gEdge*.75);
+        float bevel=smoothstep(.60,.68,vONrm.y)*smoothstep(.80,.74,vONrm.y); outgoingLight+=getIBLRadiance(geometryViewDir,normal,.12)*bevel*.55;
+        outgoingLight+=wipeLine(vWPos);`,
+    },
+  );
+
+  // The far walls of a clear bridge, seen through its face. Drawing the glass itself on both sides would cost another pass.
+  const farWall = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    side: THREE.BackSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    uniforms: U,
+    vertexShader: 'out vec3 vWPos,vN; out float vFlat; void main(){ vec4 w=modelMatrix*vec4(position,1.); vWPos=w.xyz; vN=-mat3(modelMatrix)*normal; vFlat=abs(normal.y); gl_Position=projectionMatrix*viewMatrix*w; }',
+    fragmentShader: `precision highp float; in vec3 vWPos,vN; in float vFlat; out vec4 o; uniform samplerCube uNear; ${WIPE}
+      void main(){ if(vFlat>.5||clearAt(vWPos)<.5) discard; o=vec4(textureLod(uNear,normalize(vN),5.).rgb*vec3(.72,.92,1.08)*.30,1.); }`,
+  });
 
   // Synthetic ruby: light goes in clear, bounces off the seat, and comes back red
   const ruby = patchPhysical(new THREE.MeshPhysicalMaterial({ color: 0x1a0004, metalness: 0, roughness: 0.04, ior: 1.76 }), {
@@ -198,6 +183,8 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   movement.scale.setScalar(MM);
   scene.add(movement);
   const parts: Part[] = [];
+  const plated: THREE.Mesh[] = [];
+  const clear: THREE.Mesh[] = [];
   const rand = rng(3);
   const add = (name: string, at: P2, y: number, out: [number, number, number], pieces: [THREE.BufferGeometry | THREE.BufferGeometry[], THREE.Material][], ratio = 0) => {
     const node = new THREE.Group();
@@ -206,6 +193,14 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
       const geo = Array.isArray(g) ? mergeGeometries(g.map(strip)) : g;
       const mesh = new THREE.Mesh(geo, m);
       node.add(mesh);
+      if (m !== mats.bridge) continue;
+      plated.push(mesh);
+      for (const g of [farWall, sapphire]) {
+        const twin = new THREE.Mesh(geo, g);
+        twin.renderOrder = 1;
+        clear.push(twin);
+        node.add(twin);
+      }
     }
     const home = new THREE.Vector3(at[0], y, -at[1]);
     const p: Part = {
@@ -232,6 +227,11 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     return o;
   };
   const move = (g: THREE.BufferGeometry, x: number, y: number, z: number) => g.translate(x, y, -z);
+  const only = (p: Part, which: number, rides = false) => {
+    p.only = which;
+    p.rides = rides;
+    return p;
+  };
 
   const jewel = (r: number, y: number) => turn([[r, y - 0.3], [r, y], [r * 0.86, y + 0.1], [r * 0.5, y - 0.03], [r * 0.3, y - 0.09], [r * 0.16, y - 0.1], [r * 0.16, y - 0.3]], 56, 0.6);
   const chaton = (r: number, y: number) => turn([[r * 1.45, y - 0.3], [r * 1.45, y + 0.03], [r * 1.38, y + 0.09], [r * 1.12, y + 0.09], [r, y + 0.01], [r, y - 0.3]], 64, 0.75);
@@ -261,8 +261,8 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     p.push([r * 0.9, -0.4], [r * 0.9, 0]);
     return turn(p, 24, 0.3);
   };
-  const screw = (at: P2, y: number, r: number, out: number, mat = mats.blued) => {
-    const p = add('screw', at, y, [at[0] * 0.2, out + rand() * 1.4, -at[1] * 0.2], [[[...screwHead(r, r * 0.62), thread(r * 0.48, 3.4)], mat]]);
+  const screw = (at: P2, y: number, r: number, out: number, mat = mats.blued, len = 3.4) => {
+    const p = add('screw', at, y, [at[0] * (0.2 + 0.05 * Math.max(0, -at[1] - 4.6)), out + rand() * 1.4, -at[1] * 0.2], [[[...screwHead(r, r * 0.62), thread(r * 0.48, len)], mat]]);
     p.node.rotation.y = rand() * 3.14;
     p.tilt.multiplyScalar(1.8);
     return p;
@@ -287,6 +287,17 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     [plateJewels.gold, mats.goldPolish],
   ]).tilt.multiplyScalar(0.15);
   ([[-10.8, 7.2], [13.2, 5.6], [6.2, -12.6], [-13.0, -1.6]] as P2[]).forEach((p, i) => screw(p, i ? 0 : -0.8, 0.72, 3, mats.steel));
+
+  /** Lets a coil move along its own length. aS runs from 0 at the inner end to 1 at the outer. */
+  const bend = (m: THREE.MeshStandardMaterial, key: string, uniforms: Uniforms, pars: string, code: string) => {
+    const patched = m.onBeforeCompile;
+    m.onBeforeCompile = (shader, r) => {
+      patched.call(m, shader, r);
+      Object.assign(shader.uniforms, uniforms);
+      shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\nattribute float aS; ${pars}`).replace('#include <begin_vertex>', `#include <begin_vertex>\n${code}`);
+    };
+    m.customProgramCacheKey = () => `calibre-${key}`;
+  };
 
   // Barrel, with the mainspring coiled inside
   const drum = extrude([gear(80, 6.5), ringPoints(5.4, 90, 0, 0, true)], 0.4, 1.35, 0.06);
@@ -329,11 +340,13 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     top.deleteAttribute('uv');
     return mergeGeometries([make(t / 2), make(-t / 2), top]);
   };
+  // Wound, its coils hug the arbor. Run down, they lie against the wall of the barrel.
+  const uWound = { value: 1 };
   const mainspring = metal([0.5, 0.5, 0.52], { roughness: 0.2 });
   mainspring.side = THREE.DoubleSide;
-  const msPart = add('mainspring', BARREL, 0.62, [3.8, 7.2, -1.6], [[coil(9, 1.2, 5.2, 1.5, 0.12, 900), mainspring]], 0.012);
-  msPart.spin = barrelSpin;
-  add('barrel lid', BARREL, 2.4, [4.2, 10.6, -1.8], [[turn([[0.6, 0], [5.72, 0], [5.72, 0.14], [5.6, 0.24], [0.6, 0.24]], 128), mats.snailed]], 0.012).spin = barrelSpin;
+  bend(mainspring, 'mainspring', { uWound }, 'uniform float uWound;', `float r0_=length(transformed.xz); float r_=r0_-(1.2+4.*aS)+1.2+4.*pow(aS,mix(.40,2.3,uWound)); transformed.xz*=r_/r0_;`);
+  add('mainspring', BARREL, 0.62, [3.8, 7.2, -1.6], [[coil(11, 1.2, 5.2, 1.5, 0.1, 1100), mainspring]], 0.012).spin = barrelSpin;
+  add('barrel lid', BARREL, 2.4, [4.2, 10.6, -1.8], [[extrude([ringPoints(5.72, 160), ringPoints(0.6, 40, 0, 0, true), ...crossings(3, 4.9, 2.0, 0.42, 0.5, 0.6)], 0, 0.24, 0.09), mats.snailed]], 0.012).spin = barrelSpin;
 
   // Going train
   interface W { z: number; r: number; rim: number; hub: number; spokes: number; w: number; y: number; pz: number; pr: number; p0: number; p1: number; a0: number; a1: number }
@@ -354,20 +367,22 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   const clubs: P2[] = [];
   const CLUB: P2[] = [[0.0, 1.4], [0.3, 1.86], [0.27, 1.95], [0.55, 2.08], [0.6, 1.96], [0.54, 1.78], [0.5, 1.55], [0.64, 1.4]];
   for (let i = 0; i < 15; i++) for (const [t, r] of CLUB) clubs.push([Math.cos(((i + t) / 15) * 6.2831853) * r, Math.sin(((i + t) / 15) * 6.2831853) * r]);
-  add('escape wheel', ESCAPE, 0, [-0.6, 5.0, 4.6], [
-    [extrude([clubs, ...crossings(4, 1.12, 0.48, 0.12, 0, 0.14)], 1.12, 1.36, 0.035), mats.steel],
+  const escapeRim = () => extrude([clubs, ...crossings(4, 1.12, 0.48, 0.12, 0, 0.14)], 1.12, 1.36, 0.035);
+  only(add('escape wheel', ESCAPE, 0, [-0.6, 5.0, 4.6], [
+    [escapeRim(), mats.steel],
     [[extrude([gear(9, 0.45, 0.95)], 1.7, 2.6, 0.04).rotateY(between(ESCAPE, FOURTH) + Math.PI / 9), pivot(0.16, -0.6, 5.4)], mats.steel],
-  ], 16).spin = () => ang.escape;
+  ], 16), LEVER).spin = () => ang.escape;
 
   const forkAngle = between(PALLET, BALANCE);
   const toEscape = between(PALLET, ESCAPE) - forkAngle;
   const arm = (s: number): P2 => [Math.cos(toEscape + s * 0.95) * 1.6, Math.sin(toEscape + s * 0.95) * 1.6];
   const forkShape = cut(union(0.35, circle(0, 0, 0.42), bar(0, 0, ...arm(1), 0.3, 0.2), bar(0, 0, ...arm(-1), 0.3, 0.2), bar(0, 0, 2.55, 0, 0.26, 0.17), bar(2.55, 0, 3.0, 0.3, 0.17, 0.09), bar(2.55, 0, 3.0, -0.3, 0.17, 0.09)), circle(0, 0, 0.12));
-  const stones = [1, -1].map((s) => {
+  const stones = () => [1, -1].map((s) => {
     const a = arm(s);
     return new THREE.BoxGeometry(0.62, 0.3, 0.24).rotateY(toEscape + s * 0.35).translate(a[0] + Math.cos(toEscape) * 0.18, 1.24, -(a[1] + Math.sin(toEscape) * 0.18));
   });
-  add('pallet fork', PALLET, 0, [-2.0, 4.0, 5.0], [[[extrude(trace(forkShape, 4, 0.05, 0.06), 1.1, 1.38, 0.05), pivot(0.12, -0.7, 2.2)], mats.steel], [stones, ruby]]).spin = () => forkAngle + ang.fork;
+  const fork = () => extrude(trace(forkShape, 4, 0.05, 0.06), 1.1, 1.38, 0.05);
+  only(add('pallet fork', PALLET, 0, [-2.0, 4.0, 5.0], [[[fork(), pivot(0.12, -0.7, 2.2)], mats.steel], [stones(), ruby]]), LEVER).spin = () => forkAngle + ang.fork;
 
   // Balance: rim, timing screws, roller and impulse jewel
   const rim = extrude([ringPoints(4.25, 200), ...crossings(3, 3.78, 0.7, 0.24, 0, 0.3)], 3.02, 3.5, 0.07);
@@ -376,29 +391,68 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     const a = ((i + 0.5) / 18) * 6.2831853;
     timing.push(turn([[0.1, 0], [0.1, 0.1], [0.2, 0.1], [0.2, 0.34], [0.16, 0.4], [0, 0.4]], 20, 0.7).rotateZ(-Math.PI / 2).translate(4.2, 3.26, 0).rotateY(a));
   }
-  add('balance', BALANCE, 0, [-3.0, 8.4, 2.6], [
+  const balance = (top: P2[]): [THREE.BufferGeometry | THREE.BufferGeometry[], THREE.Material][] => [
     [[rim, ...timing], mats.goldPolish],
-    [[turn([[0.62, 1.5], [0.62, 1.72], [0.3, 1.74], [0.3, 2.9], [0.72, 2.92], [0.72, 3.62], [0.32, 3.7], [0.26, 4.4], [0.1, 4.5], [0.09, 5.5], [0, 5.5]], 40, 0.7), pivot(0.12, -0.8, 1.5)], mats.steel],
+    [[turn([[0.62, 1.5], [0.62, 1.72], [0.3, 1.74], [0.3, 2.9], [0.72, 2.92], [0.72, 3.62], [0.32, 3.7], ...top], 40, 0.7), pivot(0.12, -0.8, 1.5)], mats.steel],
     [new THREE.CylinderGeometry(0.09, 0.09, 0.5, 16).translate(0.44, 1.35, 0), ruby],
-  ], -1).spin = () => ang.balance;
+  ];
+  only(add('balance', BALANCE, 0, [-3.0, 8.4, 2.6], balance([[0.26, 4.4], [0.1, 4.5], [0.09, 5.5], [0, 5.5]]), -1), LEVER).spin = () => ang.balance;
+  only(add('balance', BALANCE, 0, [-3.0, 9.0, 2.6], balance([[0.26, 4.1], [0.1, 4.2], [0.09, 4.42], [0, 4.42]]), -1), TOURBILLON).spin = () => ang.balance + ang.cage;
 
   // Hairspring: breathes with the balance, and stretches into a cone when time stops
   const uCoil = { value: new THREE.Vector2() };
   const hair = metal([0.035, 0.13, 0.72], { roughness: 0.22 });
   hair.side = THREE.DoubleSide;
-  const hairPatch = hair.onBeforeCompile;
-  hair.onBeforeCompile = (s, r) => {
-    hairPatch.call(hair, s, r);
-    s.uniforms.uCoil = uCoil;
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float aS; uniform vec2 uCoil;').replace(
-      '#include <begin_vertex>',
-      `#include <begin_vertex>
-       float w_=uCoil.x*(1.-aS); float r_=length(transformed.xz)*(1.+.035*uCoil.x*sin(aS*3.14159)); vec2 e_=normalize(transformed.xz); float c_=cos(w_),s_=sin(w_);
-       transformed.xz=vec2(e_.x*c_+e_.y*s_,-e_.x*s_+e_.y*c_)*r_; transformed.y+=uCoil.y*pow(1.-aS,1.4);`,
-    );
-  };
-  hair.customProgramCacheKey = () => 'calibre-hairspring';
-  add('hairspring', BALANCE, 3.95, [-3.2, 11.0, 2.8], [[coil(11.4, 0.42, 2.75, 0.24, 0.075, 1300), hair]]);
+  bend(
+    hair,
+    'hairspring',
+    { uCoil },
+    'uniform vec2 uCoil;',
+    `float w_=uCoil.x*(1.-aS); float r_=length(transformed.xz)*(1.+.035*uCoil.x*sin(aS*3.14159)); vec2 e_=normalize(transformed.xz); float c_=cos(w_),s_=sin(w_);
+     transformed.xz=vec2(e_.x*c_+e_.y*s_,-e_.x*s_+e_.y*c_)*r_; transformed.y+=uCoil.y*pow(1.-aS,1.4);`,
+  );
+  add('hairspring', BALANCE, 3.95, [-3.2, 11.0, 2.8], [[coil(11.4, 0.42, 2.75, 0.24, 0.075, 1300), hair]]).spin = () => ang.cage * shows[TOURBILLON];
+
+  const onRing = (a: number): [number, number, number] => [Math.cos(a) * 4.96, 0, Math.sin(a) * 4.96];
+
+  // The tourbillon. Everything on the cage turns with it, and its escape pinion rolls around a wheel that never moves.
+  const E = caged(ESCAPE);
+  const F = caged(PALLET);
+  const small = (g: THREE.BufferGeometry) => g.scale(0.5, 1, 0.5);
+  const polarP = (r: number, a: number): P2 => [Math.cos(a) * r, Math.sin(a) * r];
+  const posts = [0, 1, 2].map((k) => 0.35 + (k * Math.PI * 2) / 3);
+  only(
+    add('fixed wheel', BALANCE, 0, [-3.0, 1.7, 2.6], [
+      [extrude([gear(52, 2.59), ...crossings(4, 2.05, 1.1, 0.26, 0.4, 0.3)], -0.36, -0.06, 0.05), mats.gold],
+      [turn([[1.5, -0.82], [1.5, -0.5], [1.0, -0.38], [1.0, 0.12], [0.84, 0.28], [0.5, 0.28], [0.5, -0.8]], 64, 0.7), mats.steel],
+    ]),
+    TOURBILLON,
+  );
+  const track = cut(union(1.4, circle(BALANCE[0], BALANCE[1], 6.62), circle(ESCAPE[0], ESCAPE[1], 2.75), bar(...ESCAPE, ...PALLET, 1.8)), circle(BALANCE[0], BALANCE[1], 5.04));
+  const ticks = Array.from({ length: 60 }, (_, i) => {
+    const long = i % 5 === 0;
+    return move(new THREE.BoxGeometry(long ? 0.62 : 0.36, 0.02, long ? 0.12 : 0.055).translate(long ? 6.1 : 6.23, 0.17, 0).rotateY((i / 60) * Math.PI * 2), BALANCE[0], 0, BALANCE[1]);
+  });
+  only(add('seconds track', [0, 0], 0, [-1.6, 3.0, 1.6], [[extrude(trace(track, 16, 0.14, 0.14), 0.01, 0.17, 0.05), mats.silver], [ticks, mats.ink]]), TOURBILLON);
+  const cageCock = union(0.6, circle(E[0], E[1], 0.52), circle(F[0], F[1], 0.44), bar(...E, ...F, 0.3), bar(...E, ...polarP(4.85, Math.atan2(E[1], E[0])), 0.4, 0.3));
+  const cageJewels = setting([[E, 0.32], [F, 0.27]], 1.9);
+  only(
+    add('cage base', BALANCE, 0, [-3.2, 4.4, 2.8], [
+      [extrude([gear(112, CAGE_R), ...crossings(3, 4.72, 1.0, 0.24, posts[0], 0.5)], 2.0, 2.3, 0.05), mats.gold],
+      [[turn([[0.66, 2.52], [0.66, 1.72], [0.98, 1.72], [0.98, 2.4], [0.86, 2.52], [0.66, 2.52]], 64, 0.8), extrude(trace(cageCock, 6, 0.08, 0.08), 1.64, 1.88, 0.05), ...posts.map((a) => move(turn([[0.24, 2.3], [0.24, 2.42], [0.15, 2.52], [0.15, 4.04], [0.24, 4.14], [0.24, 4.24], [0, 4.24]], 28, 0.6), ...onRing(a)))], mats.steel],
+      [extrude([[[5.35, -0.17], [6.2, 0], [5.35, 0.17]]], 2.3, 2.42, 0.03).rotateY(posts[0]), mats.blued],
+      [cageJewels.ruby, ruby],
+      [cageJewels.gold, mats.goldPolish],
+    ], 4),
+    TOURBILLON,
+    true,
+  ).spin = () => ang.cage;
+  only(add('cage escape wheel', onCage(E), 0, [-1.5, 6.9, 4.6], [[[small(escapeRim()), extrude([gear(10, 0.498, 0.95)], -0.42, 0.06, 0.03), pivot(0.08, -0.6, 1.75)], mats.steel]], 16), TOURBILLON, true).spin = () => ang.escape + ang.cage;
+  only(add('cage fork', onCage(F), 0, [-3.6, 6.4, 4.6], [[[small(fork()), pivot(0.06, 0.6, 1.75)], mats.steel], [stones().map(small), ruby]]), TOURBILLON, true).spin = () => forkAngle + ang.fork + ang.cage;
+  const arms = posts.map((a) => union(0.3, bar(0, 0, ...polarP(2.5, a + 0.5), 0.42, 0.25), bar(...polarP(2.5, a + 0.5), ...polarP(4.96, a), 0.25, 0.22), circle(...polarP(4.96, a), 0.4)));
+  const cageTop = setting([[[0, 0], 0.46]], 4.5);
+  only(add('cage bridge', BALANCE, 0, [-3.2, 14.4, 2.6], [[extrude(trace(union(0.5, circle(0, 0, 0.98), ...arms), 6, 0.08, 0.08), 4.24, 4.46, 0.075), mats.steel], [cageTop.ruby, ruby], [cageTop.gold, mats.goldPolish]], 4), TOURBILLON, true).spin = () => ang.cage;
+  posts.forEach((a) => only(screw(onCage(polarP(4.96, a)), 4.46, 0.27, 16.6, mats.blued, 1.4), TOURBILLON, true));
 
   // Bridges
   const bridge = (name: string, shape: ReturnType<typeof union>, jewels: [P2, number][], out: [number, number, number], y0 = 4.5, y1 = 5.5, extra: [THREE.BufferGeometry[], THREE.Material][] = []) => {
@@ -415,11 +469,15 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   bridge('escapement bridge', union(1.2, bar(9.4, -9.2, ...FOURTH, 1.7, 1.4), bar(...FOURTH, ...ESCAPE, 1.3, 1.15), bar(...ESCAPE, -2.6, -12.6, 1.05, 1.6)), [[FOURTH, 0.62], [ESCAPE, 0.54]], [2.0, 9.8, 5.0]);
   const cock = union(1.2, bar(-12.0, 2.4, -10.1, -1.2, 1.9, 1.45), bar(-10.1, -1.2, ...BALANCE, 1.3, 1.25), seat(BALANCE, 1.55));
   const regulator = cut(union(0.4, circle(0, 0, 1.28), bar(0, 0, 2.55, 1.15, 0.42, 0.16), bar(0, 0, -0.6, 2.2, 0.36, 0.2)), circle(0, 0, 0.98));
-  bridge('balance cock', cock, [], [-4.2, 15.6, 1.6], 4.5, 5.5, [
-    [[move(extrude(trace(regulator, 4, 0.06, 0.07), 5.52, 5.74, 0.06).rotateY(0.6), BALANCE[0], 0, BALANCE[1])], mats.steel],
+  only(add('regulator', BALANCE, 0, [-4.2, 17.2, 1.6], [[extrude(trace(regulator, 4, 0.06, 0.07), 5.52, 5.74, 0.06), mats.steel]]), LEVER).spin = () => 0.6 - state.regulate * 0.42;
+  only(bridge('balance cock', cock, [], [-4.2, 15.6, 1.6], 4.5, 5.5, [
     [[move(chaton(0.62, 5.62), BALANCE[0], 0, BALANCE[1]), move(extrude([ringPoints(0.62, 40), ringPoints(0.46, 40, 0, 0, true)], 5.7, 5.78, 0.02), BALANCE[0], 0, BALANCE[1])], mats.goldPolish],
     [[move(turn([[0.6, 5.3], [0.6, 5.56], [0.5, 5.66], [0.28, 5.72], [0, 5.74]], 48, 0.4), BALANCE[0], 0, BALANCE[1])], ruby],
-  ]);
+  ]), LEVER);
+
+  // Power reserve: how much of the mainspring is left
+  const GAUGE: P2 = [10.0, 3.0];
+  add('reserve hand', GAUGE, 5.5, [3.4, 16.2, -3.4], [[[extrude(trace(union(0.2, circle(0, 0, 0.27), bar(0, 0, 1.34, 0, 0.12, 0.035), bar(0, 0, -0.42, 0, 0.12, 0.15)), 2, 0.03, 0.04), 0.1, 0.2, 0.03), turn([[0.14, 0], [0.14, 0.24], [0.1, 0.3], [0, 0.3]], 24, 0.6)], mats.blued]]).spin = () => lerp(2.5, 0.35, state.reserve);
 
   // Winding work on top of the barrel bridge
   const wolf = (z: number, r: number): P2[] => gear(z, r, 1.05);
@@ -427,38 +485,67 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   add('ratchet wheel', BARREL, 5.52, [4.6, 18.6, -4.0], [[extrude([wolf(33, 3.3)], 0, 0.5, 0.11).rotateY(mesh), mats.sunray], [turn([[1.25, 0.5], [1.25, 0.62], [0, 0.62]], 48), mats.steel]], 0).spin = () => ang.ratchet;
   add('crown wheel', CROWNWHEEL, 5.52, [0.4, 17.4, -4.6], [[extrude([wolf(22, 2.2), ringPoints(0.9, 40, 0, 0, true)], 0, 0.5, 0.1).rotateY(mesh + Math.PI + Math.PI / 22), mats.sunray], [turn([[0.9, 0], [0.9, 0.42], [0, 0.42]], 40), mats.steel]], 0).spin = () => -ang.ratchet * 1.5;
   const click = union(0.5, circle(0, 0, 0.62), bar(0, 0, 1.5, 0.55, 0.42, 0.16), bar(0, 0, -0.9, 0.6, 0.35, 0.2));
-  add('click', [10.0, 7.3], 5.52, [6.6, 17.2, -4.4], [[extrude(trace(click, 3, 0.06, 0.07), 0, 0.42, 0.07).rotateY(2.55), mats.steel]]);
+  add('click', [10.0, 7.3], 5.52, [6.6, 17.2, -4.4], [[extrude(trace(click, 3, 0.06, 0.07), 0, 0.42, 0.07).rotateY(2.55), mats.steel]]).spin = () => {
+    const t = (ang.ratchet * 33) / (2 * Math.PI);
+    return -0.16 * smooth(0, 0.8, t - Math.floor(t)) * (1 - smooth(0.84, 1, t - Math.floor(t)));
+  };
   screw([10.0, 7.3], 5.94, 0.5, 19);
   screw(BARREL, 6.14, 0.95, 21.5);
   screw(CROWNWHEEL, 5.94, 0.72, 20.2);
-  pillars.forEach((p) => screw(p, 5.5, 1.02, 18));
+  const [, , , , , , cockScrew] = pillars.map((p, i) => screw(p, 5.5, 1.02, i === 4 ? 14 : 18)); // one hangs lower, or it would hide the one behind it
 
   // Engraving, filled with gilt
-  const plaque = (lines: string[], size: number, w: number, h: number) => {
+  const engrave = (w: number, h: number, draw: (x: CanvasRenderingContext2D, cw: number, ch: number) => void) => {
     const c = document.createElement('canvas');
     c.width = 1024;
     c.height = Math.round((1024 * h) / w);
     const x = c.getContext('2d')!;
-    x.fillStyle = '#fff';
+    x.fillStyle = x.strokeStyle = '#fff';
     x.textAlign = 'center';
     x.textBaseline = 'middle';
-    x.font = `600 ${size}px "Optima", "Gill Sans", "Trebuchet MS", sans-serif`;
-    (x as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${size * 0.14}px`;
-    lines.forEach((l, i) => x.fillText(l, 512, c.height * ((i + 0.5) / lines.length)));
+    draw(x, c.width, c.height);
     const t = bag.add(new THREE.CanvasTexture(c));
     t.anisotropy = 8;
     const m = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.2, 0.085, 0.016), metalness: 1, roughness: 0.42, alphaMap: t, transparent: true, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     return new THREE.Mesh(new THREE.PlaneGeometry(w, h).rotateX(-Math.PI / 2), m);
   };
-  const names = plaque(['Calibre 3', 'eleven jewels'], 128, 4.3, 1.75);
-  names.position.set(8.05, 5.505, 3.25);
-  names.rotation.y = -0.314;
-  const byName = (n: string) => parts.find((p) => p.name === n)!;
-  byName('train bridge').node.add(names);
-  const adjust = plaque(['+             –'], 190, 2.2, 0.5);
-  adjust.position.set(-9.5, 5.505, 1.75);
-  adjust.rotation.y = -0.85;
-  byName('balance cock').node.add(adjust);
+  const letters = (lines: string[], size: number) => (x: CanvasRenderingContext2D, cw: number, ch: number) => {
+    x.font = `600 ${size}px "Optima", "Gill Sans", "Trebuchet MS", sans-serif`;
+    (x as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${size * 0.14}px`;
+    lines.forEach((l, i) => x.fillText(l, cw / 2, ch * ((i + 0.5) / lines.length)));
+  };
+  const engraved: THREE.Mesh[] = [];
+  const place = (m: THREE.Mesh, on: string, x: number, z: number, turned: number) => {
+    m.position.set(x, 5.505, z);
+    m.rotation.y = turned;
+    parts.find((p) => p.name === on)!.node.add(m);
+    engraved.push(m);
+    return m;
+  };
+  const names = ['eleven jewels', 'thirteen jewels'].map((n) => place(engrave(4.7, 1.75, letters(['Calibre 3', n], 112)), 'train bridge', 8.05, 3.25, -0.314));
+  place(engrave(2.2, 0.5, letters(['+             –'], 190)), 'balance cock', -9.5, 1.75, -0.85);
+  place(
+    engrave(3.6, 3.6, (x, cw) => {
+      x.lineCap = 'butt';
+      for (let i = 0; i <= 8; i++) {
+        const a = lerp(-2.5, -0.35, i / 8);
+        const [c, d] = [Math.cos(a), Math.sin(a)];
+        x.lineWidth = i % 4 ? 12 : 24;
+        x.beginPath();
+        x.moveTo(cw / 2 + c * cw * 0.4, cw / 2 + d * cw * 0.4);
+        x.lineTo(cw / 2 + c * cw * (i % 4 ? 0.45 : 0.475), cw / 2 + d * cw * (i % 4 ? 0.45 : 0.475));
+        x.stroke();
+      }
+      x.lineWidth = 9;
+      x.beginPath();
+      x.arc(cw / 2, cw / 2, cw * 0.4, -2.5, -0.35);
+      x.stroke();
+    }),
+    'barrel bridge',
+    GAUGE[0],
+    -GAUGE[1],
+    0,
+  );
 
   // The bench: dark green leather
   const mat = patchPhysical(new THREE.MeshStandardMaterial({ color: new THREE.Color(0.016, 0.03, 0.026), roughness: 0.62, metalness: 0 }), {
@@ -467,7 +554,7 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     vertexPars: 'varying vec3 vOX,vOY,vOZ;',
     vertex: FRAME,
     pars: `${METAL_PARS} ${SPILL} float hide(vec2 p){ vec2 i0=floor(p); float a=9.,b=9.; for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ vec2 i=i0+vec2(x,y); float d=length(i+hash22(i)-p); if(d<a){ b=a; a=d; } else b=min(b,d); } return smoothstep(-.05,.42,b-a); }`,
-    surface: `vec2 q=vWPos.xz*17.+fbm3(vWPos.xz*4.)*1.8; float e=.05; float h=hide(q); vec2 g=vec2(hide(q+vec2(e,0.))-h,hide(q+vec2(0.,e))-h)/e;
+    surface: `vec2 q=vWPos.xz*17.+fbm3(vWPos.xz*4.)*1.8; float e=.05; float h=hide(q); vec2 g=vec2(hide(q+vec2(e,0.))-h,hide(q+vec2(0.,e))-h)/e; vec2 fw=fwidth(vWPos.xz*17.); float near=smoothstep(1.1,.3,max(fw.x,fw.y)); g*=near; h=mix(.72,h,near);
       normal=normalize(normal-(vOX*g.x+vOZ*g.y)*.085); diffuseColor.rgb*=.8+.3*h; roughnessFactor=.50+.2*(1.-h); gVis=sunShadow(vWPos,vec3(0.,1.,0.));`,
     sun: 'gVis',
     final: 'float rr=length(vWPos.xz); outgoingLight*=mix(.45,1.,gVis)*(1.-.75*exp(-max(rr-3.62,0.)*2.6)); outgoingLight=mix(outgoingLight,spill(normalize(vWPos-cameraPosition)),smoothstep(4.5,17.,rr));',
@@ -486,6 +573,21 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   const wallMesh = new THREE.Mesh(new THREE.SphereGeometry(48, 48, 32), wallMat);
   wallMesh.renderOrder = -1;
   scene.add(wallMesh);
+  // What stands in for the wall when the metal looks around: the lamps themselves
+  const lamps = new THREE.Mesh(
+    wallMesh.geometry,
+    new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: { uStudio: { value: studio.cube.texture } },
+      vertexShader: wallMat.vertexShader,
+      fragmentShader: 'precision highp float; uniform samplerCube uStudio; in vec3 vD; out vec4 o; void main(){ o=vec4(textureLod(uStudio,normalize(vD),0.).rgb,1.); }',
+    }),
+  );
+  lamps.renderOrder = -1;
+  lamps.visible = false;
+  scene.add(lamps);
 
   // Dust in the lamp light. It hangs still when time does.
   const overlay = new THREE.Scene();
@@ -518,12 +620,24 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
 
   const lamp = new THREE.DirectionalLight(0xffffff, 1);
   scene.add(lamp, lamp.target);
+  // three keeps the buffer it refracts through until the page closes, so release it by hand.
+  const refraction = renderer.transmissionResolutionScale;
+  renderer.transmissionResolutionScale = 0.5;
+  bag.defer(() => {
+    renderer.transmissionResolutionScale = refraction;
+    const held = renderer.properties.get(sapphire) as { uniforms?: Record<string, THREE.IUniform<THREE.Texture | null>> };
+    held.uniforms?.transmissionSamplerMap?.value?.renderTarget?.dispose();
+  });
+  bag.defer(() => sapphire.dispose());
   bag.tree(scene);
   bag.tree(overlay);
 
   // ---- Motion -----------------------------------------------------------
 
-  const ang = { barrel: 0, centre: 0, third: 0, fourth: 0, escape: 0, fork: 0, balance: 0, ratchet: 0 };
+  const ang = { barrel: 0, centre: 0, third: 0, fourth: 0, escape: 0, fork: 0, balance: 0, ratchet: 0, cage: 0 };
+  const shows = [state.escapement === LEVER ? 1 : 0, state.escapement === TOURBILLON ? 1 : 0];
+  let winding = false;
+  let wipe = 9;
   let twisted = twist;
   let flow = twist ? 0 : 1; // how fast time runs, eased
   let phase = 0.35; // balance phase, in radians
@@ -538,9 +652,21 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     const target = twisted ? 0 : 1;
     flow += (target - flow) * (1 - Math.exp(-dt * (twisted ? 7 : 2.2)));
     if (Math.abs(flow - target) < 0.001) flow = target;
-    phase += (w * state.rate * flow + scrub) * dt;
+    shows.forEach((v, i) => {
+      const to = state.escapement === i ? 1 : 0;
+      shows[i] = Math.abs(to - v) < 0.002 ? to : v + (to - v) * (1 - Math.exp(-dt * (to ? 3.2 : 5)));
+    });
+
+    // The mainspring drives everything. As it runs down the swing gets smaller, until the escapement cannot unlock.
+    if (winding && !twisted) {
+      ratchetV = lerp(ratchetV, state.reserve < 1 ? 6.5 : 0, 1 - Math.exp(-dt * 9));
+      state.reserve = Math.min(1, state.reserve + dt * 0.42);
+    }
+    const run = smooth(0.14, 0.7, amp);
+    state.reserve = Math.max(0, state.reserve - (dt * Math.abs(state.rate) * flow * run) / 900);
+    amp += (state.amplitude * Math.sqrt(smooth(0, 0.3, state.reserve)) * lerp(0.82, 1.02, state.reserve) - amp) * (1 - Math.exp(-dt * 0.8));
+    phase += (w * state.rate * (1 + state.regulate * 0.12) * flow * run + scrub) * dt;
     scrub *= Math.exp(-dt * 3.2);
-    amp += (state.amplitude - amp) * (1 - Math.exp(-dt * 0.8));
     ang.balance = Math.sin(phase) * amp * 0.62;
     // One tooth passes each time the balance swings through the middle
     const beats = phase / Math.PI;
@@ -548,20 +674,28 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     const f = beats + 0.5 - n;
     const step = n + smooth(0, 0.16, f) - 1 + 0.06 * Math.sin(clamp(f / 0.3) * 9) * Math.exp(-f * 16);
     ang.fork = 0.13 * (n % 2 === 0 ? 1 : -1) * (2 * smooth(0, 0.1, f) - 1);
-    ang.escape = (step * Math.PI) / 15;
-    ang.fourth = (-ang.escape * 9) / 64;
+    const turned = (step * Math.PI) / 15 - ang.escape;
+    ang.escape += turned;
+    // A cage goes round once a minute, so the wheels behind it have to hurry
+    const fourth = ((-turned * 9) / 64) * lerp(1, 2.4, shows[TOURBILLON]);
+    ang.fourth += fourth;
+    ang.cage -= (fourth * 3.2) / CAGE_R;
     ang.third = (-ang.fourth * 12) / 72;
     ang.centre = (-ang.third * 13) / 80;
     ang.barrel = (-ang.centre * 14) / 80;
     ang.ratchet += ratchetV * dt;
     ratchetV *= Math.exp(-dt * 4);
     uCoil.value.x = ang.balance * 0.9;
+    uWound.value = state.reserve;
   }
 
   const goal = new THREE.Vector3();
   const euler = new THREE.Euler();
   let grabbed: Part | null = null;
   const hand = new THREE.Vector3();
+
+  // With time stopped, the wheel that ran it walks the parts home or further out
+  const reach = () => clamp((state.rate + 2) / 3, 0, 1.4);
 
   function choreography(dt: number, time: number) {
     burst += ((twisted ? 1 : 0) - burst) * (1 - Math.exp(-dt * 2.4));
@@ -576,7 +710,12 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
       p.mix += (m - p.mix) * (1 - Math.exp(-dt * 6));
       if (Math.abs(p.mix - want) < 0.0008) p.mix = want;
       const s = p.mix;
-      goal.copy(p.out).multiplyScalar(s * state.spread);
+      goal.copy(p.out).multiplyScalar(s * state.spread * reach());
+      const shown = p.only === undefined ? 1 : shows[p.only];
+      p.node.visible = shown > 0.01;
+      if (!p.node.visible) continue;
+      goal.addScaledVector(p.out, (1 - shown) * 0.7 * (1 - s));
+      p.node.scale.setScalar(smooth(0, 0.4, shown));
       if (!calm) goal.y += Math.sin(drift * 0.45 + p.delay * 60) * 0.16 * s;
       for (let i = 0; i < steps; i++) {
         // p.pos is how far a hand has carried the part from where it wants to be
@@ -584,17 +723,66 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
         else p.vel.addScaledVector(p.pos, -(twisted ? 5 : 60) * h).multiplyScalar(Math.exp(-(twisted ? 1.6 : 12) * h));
         p.pos.addScaledVector(p.vel, h);
       }
-      p.node.position.copy(p.home).add(goal).add(p.pos);
+      p.node.position.copy(p.home);
+      if (p.rides) {
+        const x = p.home.x - BALANCE[0];
+        const z = p.home.z + BALANCE[1];
+        const [c, d] = [Math.cos(ang.cage), Math.sin(ang.cage)];
+        p.node.position.set(BALANCE[0] + c * x + d * z, p.home.y, -BALANCE[1] - d * x + c * z);
+      }
+      p.node.position.add(goal).add(p.pos);
       const wob = calm ? 0 : Math.sin(drift * 0.3 + p.delay * 40) * 0.05;
-      const spin = p.spin ? p.spin() : p.name === 'screw' ? (p.node.userData.turn ??= p.node.rotation.y) + s * 9 : 0;
-      euler.set((p.tilt.x + wob) * s + p.vel.z * 0.012, spin, (p.tilt.z - wob) * s - p.vel.x * 0.012, 'XZY');
+      const spin = p.spin ? p.spin() : p.name === 'screw' ? (p.node.userData.turn ??= p.node.rotation.y) + s * 9 + (p.rides ? ang.cage : 0) : 0;
+      const roll = p.name === 'crown' ? -ang.ratchet * 1.5 : 0;
+      euler.set((p.tilt.x + wob) * s + p.vel.z * 0.012 + roll, spin, (p.tilt.z - wob) * s - p.vel.x * 0.012, 'XZY');
       p.node.setRotationFromEuler(euler);
     }
-    uCoil.value.y = 4.2 * byName('hairspring').mix;
+    cockScrew.home.y = lerp(4.5, 5.5, shows[LEVER]);
+    uCoil.value.y = 4.2 * hairPart.mix * Math.min(1, reach());
   }
   const dv = new THREE.Vector3();
 
+  const named = (n: string) => parts.find((p) => p.name === n && (p.only === undefined || p.only === state.escapement))!;
+  const hairPart = named('hairspring');
+
+  // Plating is laid down by a line that crosses the movement once
+  const plateA = U.uPlateA.value as THREE.Vector3;
+  const plateB = U.uPlateB.value as THREE.Vector3;
+  const line = U.uWipe.value as THREE.Vector3;
+  function plate(i: number) {
+    if (i === state.plating) return;
+    plateA.copy(plateB);
+    plateB.fromArray(PLATINGS[i].colour);
+    line.y = line.z;
+    line.z = PLATINGS[i].label === 'Sapphire' ? 1 : 0;
+    wipe = -4.4;
+    state.plating = i;
+  }
+
+  let nearFace = 0;
+  let nearAt = 0;
+  function reflectNeighbours(faces: number) {
+    const bridges = clear.map((m) => m.visible);
+    clear.forEach((m) => (m.visible = false));
+    wallMesh.visible = false;
+    lamps.visible = true;
+    for (let k = 0; k < faces; k++) {
+      renderer.setRenderTarget(nearRT[1 - nearAt], nearFace);
+      renderer.clear();
+      renderer.render(scene, near.children[nearFace] as THREE.PerspectiveCamera);
+      nearFace = (nearFace + 1) % 6;
+      if (nearFace) continue;
+      nearAt = 1 - nearAt;
+      U.uNear.value = nearRT[nearAt].texture;
+    }
+    renderer.setRenderTarget(null);
+    wallMesh.visible = true;
+    lamps.visible = false;
+    clear.forEach((m, i) => (m.visible = bridges[i]));
+  }
+
   let sunDirty = true;
+  let fresh = true;
   function aimSun() {
     const c = Math.cos(state.elevation);
     const v = U.uSun.value as THREE.Vector3;
@@ -606,28 +794,49 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     sunDirty = false;
   }
 
+  // Focus goes to whatever was touched last, like a camera
   const focusAt = new THREE.Vector3();
+  const focusGoal = new THREE.Vector3();
+  const lookAt = new THREE.Vector3();
+  let touched = false;
   function update(dt: number, time: number) {
     if (sunDirty) aimSun();
     mechanism(dt);
     choreography(dt, time);
-    U.uRose.value = state.rose;
     U.uTime.value = (U.uTime.value as number) + dt * flow * Math.sign(state.rate || 1) * Math.min(1, Math.abs(state.rate));
+    wipe = wipe > 4.4 ? 9 : wipe + dt * 6.4;
+    line.x = wipe;
+    const all = wipe > 4.4;
+    const metalOn = !(line.z && (all || line.y));
+    const glassOn = !!(line.z || (!all && line.y));
     movement.updateMatrixWorld(true);
-    shadow.aim(U.uSun.value as THREE.Vector3, focusAt.set(0, lerp(0.2, 1.9, burst), 0));
+    shadow.aim(U.uSun.value as THREE.Vector3, lookAt.set(0, lerp(0.2, 1.9, burst), 0));
+    names.forEach((m, i) => (m.visible = i === state.escapement));
+    const lit = names.map((m) => m.visible);
+    // Clear bridges let the light through, so they stay out of the shadow map
     bench.visible = wallMesh.visible = false;
-    names.visible = adjust.visible = false;
+    engraved.forEach((m) => (m.visible = false));
+    clear.forEach((m) => (m.visible = false));
+    plated.forEach((m) => (m.visible = wipe > 0 ? !line.z : !line.y));
     shadow.render(renderer, scene, true);
-    bench.visible = wallMesh.visible = names.visible = adjust.visible = true;
+    bench.visible = wallMesh.visible = true;
+    engraved.forEach((m) => (m.visible = true));
+    names.forEach((m, i) => (m.visible = lit[i]));
+    plated.forEach((m) => (m.visible = metalOn));
+    clear.forEach((m) => (m.visible = glassOn));
+    reflectNeighbours(fresh ? 12 : 1);
 
     const b = smooth(0, 1, burst);
-    orbit.target.set(lerp(0.22, 0.25, b), lerp(0.1, 1.6, b), lerp(0.52, 0, b));
+    orbit.target.set(lerp(0.12, 0.25, b), lerp(0.1, 0.5 + 1.1 * reach(), b), lerp(0.56, 0, b));
     orbit.step(dt);
-    focusAt.set(-0.6, lerp(0.9, 1.8, b), 0.9);
+    if (grabbed && twisted) focusGoal.copy(grabbed.node.position).multiplyScalar(MM);
+    else if (!touched) focusGoal.set(lerp(-0.9, -1.6, b), lerp(0.85, 0.7 + reach(), b), lerp(0.95, 1.3, b));
+    focusAt.lerp(focusGoal, fresh ? 1 : 1 - Math.exp(-dt * 5));
     look.focus = camera.position.distanceTo(focusAt);
-    look.aperture = lerp(0.045, 0.034, b);
+    look.aperture = lerp(0.045, 0.027, b);
     uFocus.value = look.focus;
     look.exposure = state.exposure;
+    fresh = false;
   }
 
   const caster = new THREE.Raycaster();
@@ -637,7 +846,8 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
   let lastA = 0;
   const partAt = (p: PointerInfo) => {
     caster.ray.copy(p.ray);
-    const h = caster.intersectObject(movement, true)[0];
+    const shown = parts.flatMap((q) => (q.node.visible ? q.node.children.filter((c) => c.visible) : []));
+    const h = caster.intersectObjects(shown, false)[0];
     if (!h) return null;
     let o: THREE.Object3D | null = h.object;
     while (o && !o.userData.part) o = o.parent;
@@ -650,9 +860,25 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     return Math.atan2(-(hit.z - part.node.position.z), hit.x - part.node.position.x);
   };
 
+  const WINDS = ['ratchet wheel', 'crown wheel', 'crown', 'barrel bridge', 'click'];
+  const wind = (turned: number, v: number) => {
+    // The click only lets it go one way
+    ratchetV = state.reserve < 1 ? clamp(Math.abs(v), 0, 14) : 0;
+    state.reserve = Math.min(1, state.reserve + Math.abs(turned) * 0.05);
+  };
+
   function pointer(p: PointerInfo) {
     if (p.type === 'down') {
       let part = partAt(p);
+      if (part) {
+        touched = true;
+        focusGoal.copy(hit);
+      }
+      if (part && !twisted) {
+        // The cage and the hairspring sit right on top of the balance, so a hand on them is a hand on it
+        if ((part.rides && !part.ratio) || part.name === 'hairspring' || part.name === 'fixed wheel') part = named('balance');
+        else if (part.name === 'screw' && Math.hypot(part.home.x - BARREL[0], part.home.z + BARREL[1]) < 1) part = named('ratchet wheel');
+      }
       if (!twisted && (!part || part.name === 'plate' || part.name === 'case')) {
         // Wheels are mostly air. Anywhere inside the rim counts.
         plane.setFromNormalAndCoplanarPoint(dv.set(0, 1, 0), from.set(0, 3.2 * MM, 0));
@@ -661,7 +887,7 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
           const x = hit.x / MM;
           const y = -hit.z / MM;
           const g = grabs.find(([, c, r]) => Math.hypot(x - c[0], y - c[1]) < r);
-          if (g) part = byName(g[0]);
+          if (g) part = named(g[0]);
         }
       }
       if (!part || part.name === 'case') return false;
@@ -672,11 +898,11 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
         grabbed = part;
         return true;
       }
-      const winds = ['ratchet wheel', 'crown wheel', 'crown', 'barrel bridge', 'click'].includes(part.name);
+      const winds = WINDS.includes(part.name);
       if (!part.ratio && !winds) return false;
       plane.setFromNormalAndCoplanarPoint(dv.set(0, 1, 0), hit);
       grabbed = part;
-      lastA = polar(p, winds ? byName('ratchet wheel') : part) ?? 0;
+      lastA = polar(p, winds ? named('ratchet wheel') : part) ?? 0;
       return true;
     }
     if (!grabbed) return false;
@@ -689,18 +915,20 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
       return true;
     }
     const part = grabbed;
+    if (part.name === 'crown') {
+      wind(p.dy * 0.03, (p.dy * 0.03) / p.dt);
+      return true;
+    }
     const winds = !part.ratio;
-    const a = polar(p, winds ? byName('ratchet wheel') : part);
+    const a = polar(p, winds ? named('ratchet wheel') : part);
     if (a === null) return true;
     let d = a - lastA;
     if (d > Math.PI) d -= 2 * Math.PI;
     if (d < -Math.PI) d += 2 * Math.PI;
     lastA = a;
     const v = d / p.dt;
-    if (winds) {
-      ratchetV = clamp(v, -14, 14);
-      amp = clamp(amp + Math.abs(d) * 0.35, 0, 5.6);
-    } else if (part.name === 'balance') {
+    if (winds) wind(d, v);
+    else if (part.name === 'balance') {
       amp = clamp(amp + Math.abs(d) * 0.8, 0, 5.8);
       scrub = clamp(scrub + d * 9, -26, 26);
     } else {
@@ -724,21 +952,30 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     overlay,
     camera,
     look,
-    azimuth: {
-      get: () => state.azimuth,
-      set: (v) => {
-        state.azimuth = v;
-        sunDirty = true;
+    modes: [
+      { label: 'Escapement', options: ['Lever', 'Tourbillon'], get: () => state.escapement, set: (i) => (state.escapement = i) },
+      { label: 'Plating', options: PLATINGS.map((p) => p.label), get: () => state.plating, set: plate },
+    ],
+    controls: [
+      {
+        kind: 'dial',
+        label: 'Lamp direction',
+        get: () => state.azimuth,
+        set: (v) => {
+          state.azimuth = v;
+          sunDirty = true;
+        },
       },
-    },
-    sliders: [
-      { label: 'Time', ends: ['Reverse', 'Forward'], min: -2, max: 2, get: () => state.rate, set: (v) => (state.rate = Math.abs(v) < 0.06 ? 0 : v) },
-      { label: 'Plating', ends: ['Rhodium', 'Rose'], min: 0, max: 1, get: () => state.rose, set: (v) => (state.rose = v) },
+      { kind: 'wheel', label: 'Time', ends: ['Reverse', 'Forward'], min: -2, max: 2, origin: 0, get: () => state.rate, set: (v) => (state.rate = Math.abs(v) < 0.05 ? 0 : v), read: (v) => `${v.toFixed(1)}×` },
+      { kind: 'knob', label: 'Regulate', min: -1, max: 1, origin: 0, get: () => state.regulate, set: (v) => (state.regulate = Math.abs(v) < 0.03 ? 0 : v), read: (v) => `${v > 0 ? '+' : ''}${Math.round(v * 40)} s/d` },
+      { kind: 'knob', label: 'Reserve', min: 0, max: 1, get: () => state.reserve, set: (v) => (state.reserve = v), read: (v) => `${Math.round(v * 72)} h` },
+      { kind: 'hold', label: 'Wind', set: (on) => (winding = on) },
     ],
     twist: {
       get: () => twisted,
       set: (on) => {
         twisted = on;
+        touched = false;
         grabbed = null;
         orbit.radius = on ? 17.6 : 12.4;
         orbit.pitch = on ? 0.33 : 0.8;
@@ -747,15 +984,21 @@ export function createCalibre({ renderer, twist, calm }: DemoContext): Demo {
     },
     params: [
       { key: 'rate', get: () => state.rate, set: (v) => (state.rate = v), min: -2, max: 2 },
-      { key: 'roseGold', get: () => state.rose, set: (v) => (state.rose = v) },
+      { key: 'reserveHours', get: () => state.reserve * 72, set: (v) => (state.reserve = v / 72), min: 0, max: 72, digits: 1 },
       { key: 'spread', get: () => state.spread, set: (v) => (state.spread = v), min: 0.3, max: 1.4 },
       { key: 'exposure', get: () => state.exposure, set: (v) => (state.exposure = v), min: 0.4, max: 2 },
-      { key: 'balanceDeg', get: () => (ang.balance * 180) / Math.PI, digits: 0 },
+      { key: 'amplitudeDeg', get: () => (amp * 0.62 * 180) / Math.PI, digits: 0 },
+      { key: 'beatsPerHour', get: () => 9000 * Math.abs(state.rate) * flow * (1 + state.regulate * 0.12) * smooth(0.14, 0.7, amp), digits: 0 },
       { key: 'escapeTooth', get: () => ((Math.floor(phase / Math.PI) % 30) + 30) % 30, digits: 0 },
-      { key: 'parts', get: () => parts.length, digits: 0 },
+      { key: 'parts', get: () => parts.filter((p) => p.only === undefined || p.only === state.escapement).length, digits: 0 },
     ],
     update,
     pointer,
+    scroll: (p, delta) => {
+      if (twisted || !WINDS.includes(partAt(p)?.name ?? '')) return false;
+      wind(delta * 0.006, delta * 0.25);
+      return true;
+    },
     orbit: (dx, dy) => orbit.drag(dx, dy),
     zoom: (d) => orbit.zoom(d),
     resize: (a) => orbit.resize(a),

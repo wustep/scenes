@@ -54,21 +54,23 @@ float linz(vec2 uv){ float d=texture(tDepth,uv).r; return uNF.x*uNF.y/(uNF.y-d*(
 const AO = /* glsl */ `
 ${HEAD}${LINZ}
 uniform vec2 uTan; uniform float uRadius;
-vec3 vpos(vec2 uv){ float z=linz(uv); return vec3((uv*2.-1.)*uTan*z,-z); }
+// Whole texels only. A half-size pixel is centred on a corner of the depth map, and rounding there turns flat ground into bands of false shade.
+vec3 at(ivec2 i){ ivec2 s=textureSize(tDepth,0); float z=uNF.x*uNF.y/(uNF.y-texelFetch(tDepth,i,0).r*(uNF.y-uNF.x)); return vec3(((vec2(i)+.5)/vec2(s)*2.-1.)*uTan*z,-z); }
 void main(){
-  float z=linz(vUv);
+  ivec2 c=ivec2(gl_FragCoord.xy)*2,size=textureSize(tDepth,0); vec3 p=at(c); float z=-p.z;
   if(z>uNF.y*.9){ o=vec4(1.); return; }
-  vec3 p=vpos(vUv);
-  vec3 r=vpos(vUv+vec2(uPx.x,0.)), l=vpos(vUv-vec2(uPx.x,0.)), t=vpos(vUv+vec2(0.,uPx.y)), b=vpos(vUv-vec2(0.,uPx.y));
-  vec3 dx=abs(r.z-p.z)<abs(p.z-l.z)?r-p:p-l, dy=abs(t.z-p.z)<abs(p.z-b.z)?t-p:p-b;
+  // The slope toward whichever neighbour is closer in depth. At the edge of the frame there is only one.
+  bvec2 lo=lessThan(c,ivec2(2)),hi=greaterThanEqual(c+2,size);
+  vec3 r=hi.x?p:at(c+ivec2(2,0)), l=lo.x?p:at(c-ivec2(2,0)), t=hi.y?p:at(c+ivec2(0,2)), b=lo.y?p:at(c-ivec2(0,2));
+  vec3 dx=lo.x||(!hi.x&&abs(r.z-p.z)<abs(p.z-l.z))?r-p:p-l, dy=lo.y||(!hi.y&&abs(t.z-p.z)<abs(p.z-b.z))?t-p:p-b;
   vec3 n=normalize(cross(dx,dy)); vec3 v=normalize(-p);
-  float rs=min(uRadius/(z*uTan.y*2.),.25);
+  float rs=min(uRadius/(z*uTan.y*2.),.25)*float(size.y);
   float rot=ign(gl_FragCoord.xy), jit=fract(rot*7.31+.37);
   float vis=0.;
   const int S=3; const int K=6;
   for(int s=0;s<S;s++){
     float a=(float(s)+rot)*3.14159265/float(S);
-    vec2 dir=vec2(cos(a),sin(a)); vec2 duv=dir*vec2(uTan.y/uTan.x,1.)*rs;
+    vec2 dir=vec2(cos(a),sin(a));
     vec3 dv=vec3(dir,0.); vec3 od=dv-dot(dv,v)*v; vec3 ax=normalize(cross(dv,v));
     vec3 pn=n-ax*dot(n,ax); float pl=length(pn);
     float gn=sign(dot(od,pn))*acos(clamp(dot(pn,v)/max(pl,1e-4),-1.,1.));
@@ -76,10 +78,10 @@ void main(){
       float sg=side==0?-1.:1.;
       float h=cos(gn+sg*1.5707963);
       for(int k=0;k<K;k++){
-        float f=(float(k)+jit)/float(K); f=f*f+.01;
-        vec3 q=vpos(vUv+sg*duv*f)-p; float len=length(q);
-        float w=clamp(1.5-1.5*len/uRadius,0.,1.);
-        h=max(h,mix(-1.,dot(q/len,v),w)*step(1e-5,len)+(-1.)*step(len,1e-5));
+        float f=(float(k)+jit)/float(K);
+        ivec2 i=c+ivec2(round(sg*dir*(1.5+rs*f*f))); if(any(lessThan(i,ivec2(0)))||any(greaterThanEqual(i,size))) break;
+        vec3 q=at(i)-p; float len=length(q);
+        h=max(h,mix(-1.,dot(q,v)/len,clamp(1.5-1.5*len/uRadius,0.,1.)));
       }
       float hz=sg*acos(clamp(h,-1.,1.));
       hz=gn+clamp(hz-gn,-1.5707963,1.5707963);
@@ -105,14 +107,20 @@ uniform float uFocus,uAperture,uMaxC;
 float coc(float z){ return clamp(uAperture*(z-uFocus)/z,-uMaxC,uMaxC); }
 `;
 
+// One broken pixel is enough for the bloom to black out half the frame. Compilers may
+// assume that NaN never happens and drop an ordinary check, so this looks at the bits.
+const SANE = /* glsl */ `
+vec3 sane(vec3 c){ return any(equal(floatBitsToUint(c)&uvec3(0x7f800000u),uvec3(0x7f800000u)))?vec3(0.):c; }
+`;
+
 const PREP = /* glsl */ `
-${HEAD}${LINZ}${COC}
+${HEAD}${LINZ}${COC}${SANE}
 uniform sampler2D tColor,tAo; uniform float uAo;
 void main(){
   vec3 s=vec3(0.); float w=0.,cm=0.;
   for(int i=0;i<4;i++){
     vec2 q=vUv+(vec2(i&1,i>>1)-.5)*uPx;
-    vec3 c=min(texture(tColor,q).rgb,vec3(60.));
+    vec3 c=min(sane(texture(tColor,q).rgb),vec3(60.));
     float a=mix(1.,texture(tAo,q).r,uAo);
     float cc=coc(linz(q)); float k=1./(1.+max(c.r,max(c.g,c.b))*.25);
     s+=c*a*k; w+=k; cm+=cc;
@@ -153,17 +161,17 @@ void main(){
 }`;
 
 const MERGE = /* glsl */ `
-${HEAD}${LINZ}${COC}
+${HEAD}${LINZ}${COC}${SANE}
 uniform sampler2D tColor,tAo,tDof,tOver; uniform float uAo,uOver;
 void main(){
-  vec3 c=texture(tColor,vUv).rgb*mix(1.,texture(tAo,vUv).r,uAo);
+  vec3 c=sane(texture(tColor,vUv).rgb)*mix(1.,texture(tAo,vUv).r,uAo);
   if(uAperture>0.){
     vec4 d=vec4(0.);
     for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) d+=texture(tDof,vUv+vec2(x,y)*uPx*2.)*float((2-abs(x))*(2-abs(y)))/16.;
     float k=abs(coc(linz(vUv)))/uPx.y;
     c=mix(c,d.rgb,max(smoothstep(.6,2.4,k),d.a));
   }
-  if(uOver>.5){ vec4 v=texture(tOver,vUv); c=c*(1.-v.a)+v.rgb; }
+  if(uOver>.5){ vec4 v=texture(tOver,vUv); c=c*(1.-v.a)+sane(v.rgb); }
   o=vec4(max(c,vec3(0.)),1.);
 }`;
 
@@ -177,13 +185,17 @@ void main(){
   o=vec4(e*.125+(a+c+g+i)*.03125+(b+d+f+h)*.0625+(j+k+l+m)*.125,1.);
 }`;
 
+// Cubic B-spline in four taps. A tent is only piecewise linear, and the widest mips then show their texel rows as bands.
 const UP = /* glsl */ `
 ${HEAD}
 uniform sampler2D tSrc,tHi; uniform float uMix;
+vec4 weights(float t){ vec4 n=vec4(1.,2.,3.,4.)-t,s=n*n*n; vec3 w=vec3(s.x,s.y-4.*s.x,s.z-4.*s.y+6.*s.x); return vec4(w,6.-w.x-w.y-w.z)/6.; }
 void main(){
-  vec3 s=vec3(0.);
-  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) s+=texture(tSrc,vUv+vec2(x,y)*uPx).rgb*float((2-abs(x))*(2-abs(y)));
-  o=vec4(mix(texture(tHi,vUv).rgb,s/16.,uMix),1.);
+  vec2 p=vUv/uPx-.5,f=fract(p); p-=f;
+  vec4 x=weights(f.x),y=weights(f.y),s=vec4(x.xz+x.yw,y.xz+y.yw);
+  vec4 q=(p.xxyy+vec4(-.5,1.5,-.5,1.5)+vec4(x.yw,y.yw)/s)*uPx.xxyy;
+  vec3 low=mix(mix(texture(tSrc,q.yw).rgb,texture(tSrc,q.xw).rgb,s.x),mix(texture(tSrc,q.yz).rgb,texture(tSrc,q.xz).rgb,s.x),s.z);
+  o=vec4(mix(texture(tHi,vUv).rgb,low,uMix),1.);
 }`;
 
 const FINAL = /* glsl */ `

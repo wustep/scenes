@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { FSQ_VERT } from './glsl';
+import { FACE_DIR, FSQ_VERT } from './glsl';
 
 export type Uniforms = Record<string, THREE.IUniform>;
 
@@ -109,25 +109,27 @@ export class SkyBake {
       /* glsl */ `
       precision highp float;
       in vec2 vUv; out vec4 o; uniform int uFace;
+      ${FACE_DIR}
       ${body}
       void main(){
-        vec2 p=vUv*2.-1.; vec3 d;
-        if(uFace==0) d=vec3(1.,-p.y,-p.x); else if(uFace==1) d=vec3(-1.,-p.y,p.x);
-        else if(uFace==2) d=vec3(p.x,1.,p.y); else if(uFace==3) d=vec3(p.x,-1.,-p.y);
-        else if(uFace==4) d=vec3(p.x,-p.y,1.); else d=vec3(-p.x,-p.y,-1.);
-        o=vec4(min(sky(normalize(d)),vec3(400.)),1.);
+        o=vec4(min(sky(faceDir(vUv,uFace)),vec3(400.)),1.);
       }`,
       { ...uniforms, uFace: { value: 0 } },
     );
     this.pmremGen = new THREE.PMREMGenerator(renderer);
   }
 
-  bake() {
-    for (let f = 0; f < 6; f++) {
-      this.pass.uniforms.uFace.value = f;
-      this.pass.render(this.renderer, this.cube, f);
+  /** Redraw the sharp copy only, or just one face of it when the sky moves every frame. */
+  faces(from = 0, count = 6) {
+    for (let f = from; f < from + count; f++) {
+      this.pass.uniforms.uFace.value = f % 6;
+      this.pass.render(this.renderer, this.cube, f % 6);
     }
     this.renderer.setRenderTarget(null);
+  }
+
+  bake() {
+    this.faces();
     this.pmremTarget = this.pmremGen.fromCubemap(this.cube.texture, this.pmremTarget as never) as THREE.WebGLRenderTarget;
     return this.pmremTarget.texture;
   }

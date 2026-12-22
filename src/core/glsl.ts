@@ -79,6 +79,17 @@ float sunShadow(vec3 wp, vec3 n){
 }
 `;
 
+/** Which way a texel of a cube map looks, so a pass can draw one face at a time. */
+export const FACE_DIR = /* glsl */ `
+vec3 faceDir(vec2 uv,int f){
+  vec2 p=uv*2.-1.; vec3 d;
+  if(f==0) d=vec3(1.,-p.y,-p.x); else if(f==1) d=vec3(-1.,-p.y,p.x);
+  else if(f==2) d=vec3(p.x,1.,p.y); else if(f==3) d=vec3(p.x,-1.,-p.y);
+  else if(f==4) d=vec3(p.x,-p.y,1.); else d=vec3(-p.x,-p.y,-1.);
+  return normalize(d);
+}
+`;
+
 export const FSQ_VERT = /* glsl */ `
 out vec2 vUv;
 void main(){ vUv=position.xy*.5+.5; gl_Position=vec4(position.xy,0.,1.); }

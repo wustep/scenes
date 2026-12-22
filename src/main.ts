@@ -4,33 +4,62 @@ import { Post } from './core/post';
 import { Panel, Switcher } from './core/ui';
 import type { Demo, DemoSpec, PointerInfo } from './core/types';
 
+const touch = matchMedia('(pointer: coarse)').matches;
+
 const SPECS: DemoSpec[] = [
   {
     name: 'Ferro',
+    slug: 'ferro',
     hint: 'Drag the magnet and let it swing',
     twistHint: 'Drag the fluid',
     twistLabel: 'Zero gravity',
-    lightLabel: 'Window direction',
     accent: '#ffc98f',
     load: () => import('./demos/ferro').then((m) => m.createFerro),
   },
   {
     name: 'Rime',
+    slug: 'rime',
     hint: 'Push the bubble',
     twistHint: 'Tap the film to seed a crystal',
     twistLabel: 'Freeze',
-    lightLabel: 'Sun direction',
     accent: '#ff9d6b',
     load: () => import('./demos/rime').then((m) => m.createRime),
   },
   {
     name: 'Calibre',
+    slug: 'calibre',
     hint: 'Flick the balance wheel or wind the barrel',
     twistHint: 'Pull a part out of the air',
     twistLabel: 'Stop time',
-    lightLabel: 'Lamp direction',
     accent: '#e2b46b',
     load: () => import('./demos/calibre').then((m) => m.createCalibre),
+  },
+  {
+    name: 'Spectra',
+    slug: 'spectra',
+    hint: 'Drag the glass, or turn it by its ring',
+    twistHint: 'Watch each colour take its own time',
+    twistLabel: 'Slow light',
+    accent: '#9fc4ff',
+    load: () => import('./demos/spectra').then((m) => m.createSpectra),
+  },
+  {
+    name: 'Medusa',
+    slug: 'medusa',
+    hint: 'Stir the water, or touch the bell',
+    twistHint: 'Everything you disturb lights up',
+    twistLabel: 'Lights out',
+    accent: '#6fd3ff',
+    load: () => import('./demos/medusa').then((m) => m.createMedusa),
+  },
+  {
+    name: 'Nocturne',
+    slug: 'nocturne',
+    hint: `Draw on the glass, ${touch ? 'pinch' : 'scroll'} to pull focus`,
+    twistHint: 'Drag the waterline, watch the koi',
+    twistLabel: 'High tide',
+    accent: '#ff7eb6',
+    load: () => import('./demos/nocturne').then((m) => m.createNocturne),
   },
 ];
 
@@ -55,22 +84,26 @@ function boot() {
   const post = new Post(renderer);
   let demo: Demo | null = null;
   let panel: Panel | null = null;
-  let index = -1;
+  let index = -1; // the scene that was asked for
+  let live = 0; // the scene on stage
   let token = 0;
+  let held: 'demo' | 'orbit' | 'pinch' | null = null; // who has the pointer
   let fade = 0;
   let time = 0;
   let last = performance.now();
 
-  // Render scale adapts to the machine, unless pinned with ?q=
+  // Each scene finds the render scale this machine can hold, unless it is pinned with ?q=
   const pinned = Number(query.get('q')) || 0;
-  let scale = pinned || 1;
-  let slow = 0;
+  const scales = SPECS.map(() => pinned || 1);
+  const settled = new Set<number>();
   let frames = 0;
+  let mean = 0; // smoothed frame time
+  let before = 0; // what it was at full size
 
   const resize = () => {
     const w = innerWidth;
     const h = innerHeight;
-    const dpr = Math.min(devicePixelRatio || 1, 2) * scale;
+    const dpr = Math.min(devicePixelRatio || 1, 2) * scales[live];
     const cap = Math.min(1, Math.sqrt(6.2e6 / (w * h * dpr * dpr)));
     renderer.setPixelRatio(dpr * cap);
     renderer.setSize(w, h, false);
@@ -79,15 +112,26 @@ function boot() {
     demo?.resize(w / h);
   };
 
+  // Links that came in as ?demo=2 stay that way. Everything else gets the readable ?scene=rime.
+  const link = (i: number, twist: boolean) => {
+    const url = new URL(location.href);
+    const q = url.searchParams;
+    if (q.has('demo') && !q.has('scene')) q.set('demo', String(i + 1));
+    else {
+      q.delete('demo');
+      q.set('scene', SPECS[i].slug);
+    }
+    if (twist) q.set('twist', '1');
+    else q.delete('twist');
+    history.replaceState(null, '', url);
+  };
+
   async function show(i: number, twist = false) {
     if (i === index) return;
     index = i;
     const mine = ++token;
     switcher.select(i);
-    const url = new URL(location.href);
-    url.searchParams.set('demo', String(i + 1));
-    if (!twist) url.searchParams.delete('twist');
-    history.replaceState(null, '', url);
+    link(i, twist);
     document.title = SPECS[i].name;
     delete document.documentElement.dataset.ready;
 
@@ -97,10 +141,11 @@ function boot() {
     demo?.dispose();
     renderer.renderLists.dispose();
     demo = create({ renderer, canvas, twist, calm });
-    panel = new Panel(SPECS[i], demo);
+    panel = new Panel(SPECS[i], demo, (on) => link(i, on));
     ui.append(panel.root);
-    fade = 0;
-    frames = 0;
+    live = i;
+    held = null;
+    fade = frames = mean = before = 0;
     resize();
   }
 
@@ -109,11 +154,10 @@ function boot() {
 
   // Pointer routing: the demo gets first refusal, the camera gets the rest.
   const caster = new THREE.Raycaster();
-  let held: 'demo' | 'orbit' | null = null;
   let px = 0;
   let py = 0;
   let pt = 0;
-  const info = (type: PointerInfo['type'], e: PointerEvent): PointerInfo => {
+  const info = (type: PointerInfo['type'], e: MouseEvent): PointerInfo => {
     const ndc = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2);
     caster.setFromCamera(ndc, demo!.camera);
     const out = { type, ndc, ray: caster.ray.clone(), dx: e.clientX - px, dy: e.clientY - py, dt: Math.max(1, e.timeStamp - pt) / 1000 };
@@ -122,9 +166,23 @@ function boot() {
     pt = e.timeStamp;
     return out;
   };
+  // Two fingers do what the scroll wheel does
+  const fingers = new Map<number, PointerEvent>();
+  let span = 0;
+  const spread = () => {
+    const [a, b] = [...fingers.values()];
+    return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  };
   canvas.addEventListener('pointerdown', (e) => {
-    if (!demo || held) return;
+    if (!demo) return;
     canvas.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId, e);
+    if (fingers.size === 2) {
+      if (held === 'demo') demo.pointer(info('up', e));
+      held = 'pinch';
+      span = spread();
+    }
+    if (held) return;
     px = e.clientX;
     py = e.clientY;
     pt = e.timeStamp;
@@ -134,26 +192,46 @@ function boot() {
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!demo) return;
+    if (fingers.has(e.pointerId)) fingers.set(e.pointerId, e);
+    if (held === 'pinch') {
+      if (fingers.size !== 2) return;
+      const now = spread();
+      demo.zoom((span - now) * 2.4);
+      span = now;
+      return;
+    }
     const p = info('move', e);
     if (held === 'orbit') demo.orbit(p.dx, p.dy);
     else demo.pointer(p);
   });
   const release = (e: PointerEvent) => {
+    fingers.delete(e.pointerId);
+    if (held === 'pinch' && fingers.size) return;
     if (demo && held === 'demo') demo.pointer(info('up', e));
     held = null;
     canvas.classList.remove('is-held');
   };
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
-  canvas.addEventListener('wheel', (e) => { e.preventDefault(); demo?.zoom(e.deltaY); }, { passive: false });
-  addEventListener('resize', () => {
-    resize();
-    switcher.select(index);
-  });
+  canvas.addEventListener('pointerleave', () => delete canvas.dataset.cursor);
+  canvas.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      if (!demo) return;
+      const p = info('move', e);
+      if (!demo.scroll?.(p, e.deltaY)) demo.zoom(e.deltaY);
+    },
+    { passive: false },
+  );
+  addEventListener('resize', resize);
   addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const n = Number(e.key);
+    const key = e.key.toLowerCase();
     if (n >= 1 && n <= SPECS.length) void show(n - 1);
+    else if (key === 't') panel?.toggleTwist();
+    else if (key === 'h') panel?.toggleFold();
   });
 
   const loop = (now: number) => {
@@ -171,22 +249,30 @@ function boot() {
 
     frames++;
     if (frames === 30) document.documentElement.dataset.ready = String(index + 1);
-    if (!pinned && frames > 40) {
-      slow = slow * 0.95 + (raw > 1 / 38 ? 0.05 : 0);
-      if (slow > 0.6 && scale > 0.5) {
-        scale = Math.max(0.5, scale * 0.82);
-        slow = 0;
-        frames = 31;
-        resize();
-      }
-    }
+    if (!pinned && frames > 40 && !settled.has(live)) adapt(raw);
   };
 
-  const first = Math.min(SPECS.length, Math.max(1, Number(query.get('demo')) || 1)) - 1;
+  function adapt(raw: number) {
+    mean = mean ? mean + (Math.min(raw, 0.1) - mean) * 0.04 : raw;
+    if (frames < 100 || mean < 1 / 50) return;
+    before ||= mean;
+    if (scales[live] > 0.5) scales[live] = Math.max(0.5, scales[live] * 0.84);
+    else {
+      // If a quarter of the pixels is no faster, pixels are not the problem. Some browsers cap at 30 to save power.
+      if (mean > before * 0.9) scales[live] = 1;
+      settled.add(live);
+    }
+    mean = 0;
+    frames = 31;
+    resize();
+  }
+
+  const named = SPECS.findIndex((s) => s.slug === query.get('scene')?.toLowerCase());
+  const first = named >= 0 ? named : Math.min(SPECS.length, Math.max(1, Math.floor(Number(query.get('demo'))) || 1)) - 1;
   void show(first, query.get('twist') === '1');
   requestAnimationFrame(loop);
 
-  if (query.has('debug')) Object.assign(window, { opus: { renderer, show, demo: () => demo } });
+  if (query.has('debug')) Object.assign(window, { opus: { renderer, post, show, demo: () => demo } });
 }
 
 boot();
