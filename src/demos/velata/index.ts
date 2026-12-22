@@ -263,7 +263,7 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
       { key: 'weight', get: () => state.weight, set: (v) => (state.weight = v), min: 0.25, max: 3, digits: 2 },
       { key: 'cling', get: () => state.cling, set: (v) => (state.cling = v), min: 0, max: 1, digits: 2 },
       { key: 'sheen', get: () => state.sheen, set: (v) => (state.sheen = v), min: 0, max: 2, digits: 2 },
-      { key: 'window', get: () => state.azimuth, set: (v) => (state.azimuth = v), min: -3.14, max: 3.14, digits: 2 },
+      { key: 'window', get: () => Math.atan2(Math.sin(state.azimuth), Math.cos(state.azimuth)), set: (v) => (state.azimuth += Math.atan2(Math.sin(v - state.azimuth), Math.cos(v - state.azimuth))), min: -3.14, max: 3.14, digits: 2 },
     ],
     update(dt, t) {
       U.uTime.value = t;

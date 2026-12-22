@@ -626,7 +626,7 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
       { key: 'tines', get: () => turned, set: setTines, min: 3, max: BIRDS, digits: 0 },
       { key: 'cover', get: () => state.cover, set: (v) => (state.cover = v), min: 0, max: 1, digits: 2 },
       { key: 'breeze', get: () => state.breeze, set: (v) => (state.breeze = v), min: 0, max: 1, digits: 2 },
-      { key: 'sun', get: () => state.azimuth, set: (v) => (state.azimuth = v), min: -3.14, max: 3.14, digits: 2 },
+      { key: 'sun', get: () => Math.atan2(Math.sin(state.azimuth), Math.cos(state.azimuth)), set: (v) => (state.azimuth += Math.atan2(Math.sin(v - state.azimuth), Math.cos(v - state.azimuth))), min: -3.14, max: 3.14, digits: 2 },
       { key: 'climb', get: () => morph, digits: 2 },
     ],
     update: step,
