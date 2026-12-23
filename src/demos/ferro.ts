@@ -1011,7 +1011,11 @@ export function createFerro({ renderer, canvas, twist, calm }: DemoContext): Dem
       magnet.visible = true;
     }
 
-    orbit.target.y = lerp(0.22, 0.66, smooth(0, 1, T));
+    // As the magnet goes up the camera looks up after it and stands back, or it would leave by the top of the frame.
+    // An upright screen has room to spare up there.
+    const high = smooth(1.3, 2.1, state.height) * smooth(0.7, 1.3, camera.aspect);
+    orbit.target.y = lerp(0.22 + 0.36 * high, 0.66, smooth(0, 1, T));
+    orbit.back = lerp(1 + 0.12 * high, 1, smooth(0, 1, T));
     orbit.step(dt);
     at.set(mag.x * 0.8, 0.4, mag.z * 0.8 + 0.7);
     const near = lerp(camera.position.distanceTo(at), camera.position.distanceTo(orbPos) - 0.62, T);

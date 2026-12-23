@@ -241,7 +241,8 @@ export class Canopy {
 
   constructor(bag: Bag, sun: THREE.IUniform) {
     this.scene = bag.wing();
-    const make = (n: number, type: THREE.TextureDataType) => bag.add(new THREE.WebGLRenderTarget(n, n, { type, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
+    // Mirrored, so that the shade goes on past the edge of the map instead of trailing off in streaks
+    const make = (n: number, type: THREE.TextureDataType) => bag.add(new THREE.WebGLRenderTarget(n, n, { type, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.MirroredRepeatWrapping, wrapT: THREE.MirroredRepeatWrapping }));
     this.target = make(768, THREE.HalfFloatType);
     this.out = make(768, THREE.HalfFloatType);
     const count = 2600;

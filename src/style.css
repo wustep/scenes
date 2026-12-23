@@ -175,8 +175,10 @@ button {
   bottom: max(22px, env(safe-area-inset-bottom));
   transform: translateX(-50%);
   display: grid;
+  grid-template-columns: minmax(0, 1fr); /* a hint may be wider than a phone; the controls may not */
   justify-items: center;
   gap: 10px;
+  width: max-content; /* or, starting from the middle, it only gets half the window to spread out in */
   max-width: calc(100vw - 24px);
 }
 
@@ -264,7 +266,7 @@ button {
 .dial-light {
   position: absolute;
   left: 50%;
-  top: 8px;
+  top: 6.5px;
   width: 8px;
   height: 8px;
   margin-left: -4px;
@@ -281,6 +283,18 @@ button {
   font: 500 11px/1 var(--mono);
   color: var(--ink-2);
   pointer-events: none;
+}
+
+/* The sign hangs, so that the digits are centred and keep clear of the light on both sides */
+
+.dial-read span {
+  position: relative;
+}
+
+.dial-read span::after {
+  content: '°';
+  position: absolute;
+  left: 100%;
 }
 
 .dial.is-held .dial-read {
@@ -616,6 +630,7 @@ button {
 }
 
 .is-folded .deck {
+  flex-wrap: nowrap;
   padding: 4px 10px 4px 10px;
 }
 
@@ -688,6 +703,7 @@ button {
   color: var(--ink);
   font-size: 15px;
   line-height: 1.5;
+  pointer-events: none; /* the names behind it still work */
 }
 
 /* Beside the names there is only room for a round button */
@@ -777,14 +793,14 @@ button {
   }
 
   .dial-light {
-    top: 7px;
+    top: 5.5px;
     width: 7px;
     height: 7px;
     margin-left: -3.5px;
   }
 
   .dial-read {
-    font-size: 10px;
+    font-size: 9.5px;
   }
 
   .pad {
@@ -864,6 +880,13 @@ button {
     height: 58px;
   }
 
+  .dial-light {
+    top: 6px;
+    width: 7px;
+    height: 7px;
+    margin-left: -3.5px;
+  }
+
   .dial-read {
     font-size: 10px;
   }
@@ -884,9 +907,75 @@ button {
   }
 }
 
+/* The narrowest phones: everything a size down, so that nothing is left alone on a row */
+
+@media (max-width: 350px) {
+  :root {
+    --knob: 39px;
+  }
+
+  .deck {
+    padding: 13px 10px 6px;
+  }
+
+  .bench {
+    gap: 10px 2px;
+  }
+
+  .pills button {
+    padding: 5px 10px 6px;
+  }
+
+  .dial {
+    width: 50px;
+    height: 50px;
+  }
+
+  .dial-light {
+    top: 5px;
+  }
+
+  .dial-read {
+    font-size: 9px;
+  }
+
+  .pad {
+    width: 72px;
+    height: 50px;
+  }
+
+  .pad-name {
+    bottom: 3px;
+    font-size: 9.5px;
+  }
+
+  .ctl {
+    gap: 3px;
+    min-width: 42px;
+  }
+
+  .cap {
+    font-size: 10.5px;
+  }
+}
+
 @media (max-height: 460px) {
   .hint {
     display: none;
+  }
+}
+
+.hint.is-alert {
+  display: block;
+}
+
+/* Little height: the listing has to end before the deck begins */
+
+@media (max-height: 600px) {
+  .code {
+    padding: 10px 14px;
+    font-size: 11px;
+    line-height: 1.45;
   }
 }
 

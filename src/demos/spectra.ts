@@ -148,13 +148,15 @@ float edge(vec3 q){
 vec3 ground(vec3 p,vec3 n){ return vec3(.80,.86,.92)*(uSunCol*.085+spill(p,n)*7.+lightAt(p.xz,2.5)*sheet(p.y)*3.); }
 float fres(float ci,float eta){ float g=eta*eta-1.+ci*ci; if(g<=0.) return 1.; g=sqrt(g); float a=(g-ci)/(g+ci),b=(ci*(g+ci)-1.)/(ci*(g-ci)+1.); return .5*a*a*(1.+b*b); }
 float gJit;
-vec3 world(vec3 p,vec3 d){ // both in world space
+// What lies that way, both in world space, with the lamps overhead kept apart
+vec3 world(vec3 p,vec3 d,out vec3 lamps){ lamps=vec3(0.);
   if(d.y<-1e-3){
     float t=(p.y-.16)/-d.y; vec3 h=p+d*t; float r=length(h.xz-uPose.xy);
     if(r<.98&&t>0.){ float tick=smoothstep(.02,.0,abs(fract(atan(h.z-uPose.y,h.x-uPose.x)*57.2958/10.+.5)-.5)-.02)*smoothstep(.02,.0,abs(r-.89)-.035); float pr=smoothstep(.835,.820,r); vec3 R=reflect(d,vec3(0.,1.,0.)); return vec3(.012,.013,.015)*(1.+2.*abs(r-.83)*pr)+tick*vec3(.14)+(textureLod(uEnv,R,3.).rgb*.045+vec3(.03)*smoothstep(.012,.0,abs(r-.83)))+spill(h,vec3(0.))*.10+beamRay(p,d,t,gJit)*SCAT*uHaze; }
     t=p.y/-d.y; h=p+d*t; return board(h,-d,false)*edgeFade(h.xz)+beamRay(p,d,t,gJit)*SCAT*uHaze; }
-  return textureLod(uEnv,d,0.).rgb*1.25+beamRay(p,d,5.,gJit)*SCAT*uHaze;
+  lamps=textureLod(uEnv,d,0.).rgb*1.25; return beamRay(p,d,5.,gJit)*SCAT*uHaze;
 }
+vec3 world(vec3 p,vec3 d){ vec3 l,c=world(p,d,l); return c+l; }
 void main(){
   vec3 rd=normalize(vP-cameraPosition),N=normalize(vN); if(dot(N,rd)>0.) N=normalize(N-1.02*dot(N,rd)*rd);
   gJit=ign(gl_FragCoord.xy);
@@ -163,7 +165,7 @@ void main(){
   vec3 col=F*world(vP,reflect(rd,N));
   col+=pow(max(dot(N,normalize(uSun-rd)),0.),900.)*uSunCol*2.;
   col+=(.0010+.0045*smoothstep(.55,.8,smear))*(spill(vP,N)*2.+uSunCol*.10); // fingerprints
-  float rim=smoothstep(BEV+.008,BEV-.004,edge(q0-n0*.004)); vec3 matte=ground(vP,N);
+  float rim=smoothstep(BEV+.008,BEV-.004,edge(q0-n0*.004)); vec3 matte=ground(vP,N),lit=vec3(0.);
   if(rim<.99) for(int c=0;c<3;c++){
     float um=c==0?.615:c==1?.540:.462; float n=uIndex.x+uIndex.y/(um*um);
     vec3 q=q0,d=refract(d0,n0,1./n); float w=1.-F; float got=0.;
@@ -173,12 +175,14 @@ void main(){
       w*=exp(-t*(c==1?.035:c==0?.075:.055));
       q+=d*t; float fr=smoothstep(BEV+.004,BEV-.004,edge(q)); if(fr>0.){ got+=w*fr*.75*ground(toW(q),dirW(m))[c]; w*=1.-fr*.8; }
       float cx=dot(d,m); float R=fres(cx,1./n);
-      if(R<.999){ vec3 e=refract(d,-m,n); if(dot(e,e)>.5) got+=w*(1.-R)*world(toW(q),dirW(e))[c]; }
+      if(R<.999){ vec3 e=refract(d,-m,n); if(dot(e,e)>.5){ vec3 l; got+=w*(1.-R)*world(toW(q),dirW(e),l)[c]; lit[c]+=w*(1.-R)*l[c]; } }
       w*=R; if(w<.015) break;
       d=reflect(d,m); q+=d*1e-4;
     }
     col[c]+=got;
   }
+  // A face that happens to look straight at a lamp would be nothing but white, and brighter than the beam
+  col+=lit/(1.+.42*max(lit.r,max(lit.g,lit.b)));
   o=vec4(mix(col,matte*1.5+F*world(vP,reflect(rd,N))*.6,rim*.85),1.);
 }`;
 

@@ -190,23 +190,33 @@ function boot() {
       else dark = done;
     });
 
-  async function show(i: number, twist = false) {
-    if (i === index) return;
+  /** The names, the address and the title all say which scene this is. */
+  const announce = (i: number, twist: boolean) => {
     index = i;
-    const mine = ++token;
-    dark = null;
-    panel?.root.classList.remove('is-leaving');
     switcher.select(i);
     clearTimeout(owed);
     owed = 0;
     link(i, twist);
     document.title = SPECS[i].name;
-    delete document.documentElement.dataset.ready;
+  };
 
-    const create = await SPECS[i].load();
-    if (mine !== token) return;
-    await dim();
-    if (mine !== token) return;
+  /** Stay with the scene on stage, or come back to it before it has gone. */
+  const stay = (d: Demo) => {
+    dark = null;
+    panel?.root.classList.remove('is-leaving');
+    announce(live, d.twist.get());
+    if (frames >= 30) document.documentElement.dataset.ready = String(live + 1);
+  };
+
+  let fault: HTMLElement | null = null;
+  const complain = (text: string) => {
+    fault = Object.assign(document.createElement('p'), { className: 'fault', textContent: text });
+    fault.setAttribute('role', 'alert');
+    ui.append(fault);
+  };
+
+  type Create = Awaited<ReturnType<DemoSpec['load']>>;
+  const build = (i: number, create: Create, twist: boolean) => {
     panel?.root.remove();
     demo?.dispose();
     renderer.renderLists.dispose();
@@ -219,6 +229,36 @@ function boot() {
     fade = frames = mean = before = 0;
     stage = clear();
     resize();
+  };
+
+  async function show(i: number, twist = false) {
+    if (i === index) return;
+    const mine = ++token;
+    if (demo && i === live) return stay(demo);
+    dark = null;
+    panel?.root.classList.remove('is-leaving');
+    announce(i, twist);
+    delete document.documentElement.dataset.ready;
+    fault?.remove();
+
+    let create: Create;
+    try {
+      create = await SPECS[i].load();
+    } catch {
+      if (mine !== token) return;
+      const { name } = SPECS[i];
+      if (demo) {
+        stay(demo);
+        panel?.say(`${name} didn’t load. Try again, or reload the page.`, true);
+      } else {
+        index = -1; // so that its name can be picked again
+        complain(`${name} didn’t load. Pick a scene above to try again, or reload the page.`);
+      }
+      return;
+    }
+    if (mine !== token) return;
+    await dim();
+    if (mine === token) build(i, create, twist);
   }
 
   const switcher = new Switcher(SPECS, (i) => void show(i));
@@ -281,7 +321,11 @@ function boot() {
   });
   const release = (e: PointerEvent) => {
     fingers.delete(e.pointerId);
-    if (held === 'pinch' && fingers.size) return;
+    if (held === 'pinch' && fingers.size) {
+      // With a third finger gone, the two that are left carry on from where they are now
+      if (fingers.size === 2) grip = pinch();
+      return;
+    }
     if (demo && held === 'demo') demo.pointer(info('up', e));
     held = null;
     canvas.classList.remove('is-held');
@@ -308,8 +352,18 @@ function boot() {
     const n = Number(e.key);
     const key = e.key.toLowerCase();
     if (n >= 1 && n <= SPECS.length) void show(n - 1);
+    else if (key === 'escape') panel?.closeCode();
+    else if (e.repeat) return; // a key held down is still one press
     else if (key === 't') panel?.toggleTwist();
     else if (key === 'h') panel?.toggleFold();
+  });
+
+  // When the browser takes the graphics away and gives them back, everything a scene had worked out is gone.
+  // So it is built again, as it was.
+  canvas.addEventListener('webglcontextlost', () => (rehearsal = null));
+  canvas.addEventListener('webglcontextrestored', async () => {
+    const create = await SPECS[live].load();
+    if (demo && index === live) build(live, create, demo.twist.get());
   });
 
   const loop = (now: number) => {
