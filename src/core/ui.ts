@@ -62,6 +62,22 @@ function coast(n: HTMLElement, turn: (by: number) => boolean) {
   };
 }
 
+/**
+ * Moves a value a little at a time. Some values snap or are rounded, and some take a while to get where they are sent, so
+ * small steps in quick succession add up here instead of on what the value reads back.
+ */
+function nudge(r: Pick<Range, 'get' | 'min' | 'max'>, put: (v: number) => void) {
+  let v = 0;
+  let t = -Infinity;
+  return (by: number) => {
+    const now = performance.now();
+    if (now - t > 600) v = r.get();
+    t = now;
+    v = clamp(v + by, r.min, r.max);
+    put(v);
+  };
+}
+
 /** Follows one pointer from press to release. */
 function track(n: HTMLElement, on: { down?(e: PointerEvent): void; move(e: PointerEvent): void; up?(): void }) {
   n.addEventListener('pointerdown', (e) => {
@@ -107,20 +123,31 @@ class Segments {
       this.buttons[next].focus();
       if (mark === 'aria-checked') onPick(next);
     });
-    new ResizeObserver(() => this.place()).observe(root);
+    new ResizeObserver(() => {
+      this.place();
+      this.reveal('instant');
+    }).observe(root);
   }
 
   select(i: number) {
     if (i === this.current) return;
     this.current = i;
     this.buttons.forEach((b, k) => {
-      if (this.mark === 'aria-checked') b.setAttribute('aria-checked', String(k === i));
-      else if (k === i) b.setAttribute('aria-current', 'page');
+      if (this.mark === 'aria-checked') {
+        b.setAttribute('aria-checked', String(k === i));
+        b.tabIndex = k === i ? 0 : -1; // one stop for Tab, and the arrows from there
+      } else if (k === i) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     });
     this.place();
-    const b = this.buttons[i];
-    if (b && this.root.scrollWidth > this.root.clientWidth) this.root.scrollTo({ left: b.offsetLeft - (this.root.clientWidth - b.offsetWidth) / 2, behavior: 'smooth' });
+    this.reveal('smooth');
+  }
+
+  /** Where there are more choices than fit, scrolls the current one to the middle. */
+  private reveal(behavior: ScrollBehavior) {
+    const { root } = this;
+    const b = this.buttons[this.current];
+    if (b && root.scrollWidth > root.clientWidth) root.scrollTo({ left: b.offsetLeft - (root.clientWidth - b.offsetWidth) / 2, behavior });
   }
 
   private place() {
@@ -171,6 +198,7 @@ export class Panel {
   private turn: HTMLElement;
   private fold: HTMLButtonElement;
   private settle = () => {};
+  closeCode = () => {};
   /** Where the controls begin, in pixels from the top of the window. */
   top = innerHeight;
   /** Set when the visitor has asked for less movement. */
@@ -279,6 +307,7 @@ export class Panel {
       r.set(clamp(v, r.min, r.max));
       this.refresh();
     };
+    const by = nudge(r, put);
     n.tabIndex = 0;
     n.setAttribute('role', 'slider');
     n.setAttribute('aria-label', label);
@@ -288,29 +317,33 @@ export class Panel {
       const s = e.key === 'Home' ? -1e3 : e.key === 'End' ? 1e3 : arrow(e) * (e.shiftKey ? 0.2 : 1);
       if (!s) return;
       e.preventDefault();
-      put(r.get() + s * step * (r.max - r.min));
+      by(s * step * (r.max - r.min));
     });
-    n.addEventListener('wheel', (e) => (e.preventDefault(), put(r.get() - (e.deltaY + e.deltaX) * 0.0012 * (r.max - r.min))), { passive: false });
+    n.addEventListener('wheel', (e) => (e.preventDefault(), by(-(e.deltaY + e.deltaX) * 0.0012 * (r.max - r.min))), { passive: false });
     n.addEventListener('dblclick', () => put(first));
     return put;
   }
 
   private dial(c: Dial) {
     const hand = el('span', 'dial-hand', {}, el('span', 'dial-light'));
-    const text = el('span', 'dial-read');
-    const d = el('div', 'dial', { role: 'slider', tabindex: '0', 'aria-label': c.label, 'aria-valuemin': '0', 'aria-valuemax': '360' }, hand, text);
+    const text = el('span');
+    const d = el('div', 'dial', { role: 'slider', tabindex: '0', 'aria-label': c.label, 'aria-valuemin': '0', 'aria-valuemax': '360' }, hand, el('span', 'dial-read', {}, text));
     this.onValue(c, (v) => {
       const a = ((v % TAU) + TAU) % TAU;
       const deg = Math.round((a * 360) / TAU) % 360;
       hand.style.transform = `rotate(${a}rad)`;
-      text.textContent = `${deg}°`;
+      text.textContent = String(deg);
       d.setAttribute('aria-valuenow', String(deg));
       d.setAttribute('aria-valuetext', `${deg} degrees`);
     });
-    let last = 0;
+    const first = c.get();
+    let last: number | null = null;
+    // On the number in the middle there is no telling which way is meant, so a press there turns nothing until it leaves
     const at = (e: PointerEvent) => {
       const r = d.getBoundingClientRect();
-      return Math.atan2(e.clientX - r.left - r.width / 2, -(e.clientY - r.top - r.height / 2));
+      const x = e.clientX - r.left - r.width / 2;
+      const y = e.clientY - r.top - r.height / 2;
+      return Math.hypot(x, y) < r.width * 0.14 ? null : Math.atan2(x, -y);
     };
     const by = (da: number) => {
       c.set(c.get() + da);
@@ -322,15 +355,18 @@ export class Panel {
       down: (e) => {
         mass.down();
         last = at(e);
+        if (last === null) return;
         c.set(last);
         this.refresh();
       },
       move: (e) => {
         const a = at(e);
-        let da = a - last;
+        const was = last;
+        last = a;
+        if (a === null || was === null) return;
+        let da = a - was;
         if (da > Math.PI) da -= TAU;
         if (da < -Math.PI) da += TAU;
-        last = a;
         mass.move(da);
         by(da);
       },
@@ -340,9 +376,10 @@ export class Panel {
       const s = arrow(e);
       if (!s) return;
       e.preventDefault();
-      c.set(c.get() + (s * TAU) / 72);
-      this.refresh();
+      by((s * TAU) / (e.shiftKey ? 360 : 72));
     });
+    d.addEventListener('wheel', (e) => (e.preventDefault(), by(-(e.deltaY + e.deltaX) * 0.0006 * TAU)), { passive: false });
+    d.addEventListener('dblclick', () => by(first - c.get()));
     return d;
   }
 
@@ -513,12 +550,18 @@ export class Panel {
     const pop = el('div', 'code glass', { id: 'scene-code' });
     pop.hidden = true;
     const button = el('button', 'code-toggle glass', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'scene-code', 'aria-label': 'scene.js' }, el('span', 'wide', {}, 'scene.js'), el('span', 'slim', {}, '{ }'));
-    button.addEventListener('click', () => {
-      this.codeOpen = !this.codeOpen;
-      pop.hidden = !this.codeOpen;
-      button.setAttribute('aria-expanded', String(this.codeOpen));
+    const open = (on: boolean) => {
+      this.codeOpen = on;
+      pop.hidden = !on;
+      button.setAttribute('aria-expanded', String(on));
       this.refresh();
-    });
+    };
+    button.addEventListener('click', () => open(!this.codeOpen));
+    this.closeCode = () => {
+      if (!this.codeOpen) return;
+      if (pop.contains(document.activeElement)) button.focus();
+      open(false);
+    };
     const line = (...k: Kid[]) => el('div', 'code-line', {}, ...k);
     pop.append(line(el('span', 'tk', {}, 'export const'), ` ${this.spec.slug} = {`));
     this.demo.params.forEach((p) => pop.append(line('  ', p.key, ': ', this.value(p), ',')));
@@ -541,18 +584,33 @@ export class Panel {
         p.set!(clamp(v, lo, hi));
         this.refresh();
       };
+      const by = nudge({ get: () => Number(p.get()), min: lo, max: hi }, put);
       n.tabIndex = 0;
       n.setAttribute('role', 'slider');
       n.setAttribute('aria-label', p.key);
       n.setAttribute('aria-valuemin', String(lo));
       n.setAttribute('aria-valuemax', String(hi));
       this.refreshers.push(() => this.codeOpen && n.setAttribute('aria-valuenow', String(p.get())));
-      track(n, { down: (e) => e.preventDefault(), move: (e) => put(Number(p.get()) + (e.movementX * (hi - lo)) / 240) });
+      let v = 0;
+      let x = 0;
+      track(n, {
+        down: (e) => {
+          e.preventDefault();
+          v = Number(p.get());
+          x = e.clientX;
+        },
+        move: (e) => {
+          v = clamp(v + ((e.clientX - x) * (hi - lo)) / (e.shiftKey ? 960 : 240), lo, hi);
+          x = e.clientX;
+          put(v);
+        },
+      });
       n.addEventListener('keydown', (e) => {
         const s = arrow(e);
         if (!s) return;
         e.preventDefault();
-        put(Number(p.get()) + (s * (hi - lo)) / 50);
+        // Never less than the last digit that shows, or a whole number might not move at all
+        by(s * Math.max((hi - lo) / 50, 10 ** -(p.digits ?? 2)));
       });
     }
     return n;
@@ -569,9 +627,11 @@ export class Panel {
     });
   }
 
-  private say(text: string) {
+  /** Changes the line above the controls. An alert is shown even where there is no room for hints. */
+  say(text: string, alert = false) {
     const show = () => {
       this.hint.textContent = text;
+      this.hint.classList.toggle('is-alert', alert);
       this.hint.classList.remove('is-gone');
     };
     clearTimeout(this.hush);
