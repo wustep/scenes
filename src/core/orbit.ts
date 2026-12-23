@@ -22,9 +22,12 @@ export class Orbit {
   yaw: number;
   pitch: number;
   radius: number;
+  /** How much further off than `radius` to stand, as a factor, when the scene needs the room. */
+  back = 1;
   private y: number;
   private p: number;
   private r: number;
+  private b = 1;
   private readonly t: THREE.Vector3;
   private readonly yaw0: number;
   private fit = 1;
@@ -62,6 +65,7 @@ export class Orbit {
     this.y = this.yaw;
     this.p = this.pitch;
     this.r = this.radius;
+    this.b = this.back;
     this.t.copy(this.target);
     this.step(0);
   }
@@ -71,6 +75,7 @@ export class Orbit {
     this.y += (this.yaw - this.y) * k;
     this.p += (this.pitch - this.p) * k;
     this.r += (this.radius - this.r) * k;
+    this.b += (this.back - this.b) * k;
     this.t.lerp(this.target, k);
     this.age += dt;
     const off = (1 - clamp(this.age / ARRIVE)) ** 3;
@@ -85,6 +90,6 @@ export class Orbit {
   }
 
   get distance() {
-    return this.r * this.fit * this.near;
+    return this.r * this.b * this.fit * this.near;
   }
 }
