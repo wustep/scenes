@@ -4,6 +4,8 @@ Eight photorealistic, interactive 3D scenes written entirely in code (Vite, Type
 
 **Live:** https://scenes-wustep.vercel.app
 
+**Reel:** [reel/scenes-reel.mp4](reel/scenes-reel.mp4), a 47-second tour of all eight scenes (1920x1080, 60 fps).
+
 Everything in a scene can be handled directly. A small deck of dials, wheels and pads holds the rest, and every scene has one switch that breaks its rules. Dials and wheels have some weight, so a flick keeps them turning.
 
 Drag empty space to look around, and scroll or pinch to move closer. To look around from on top of something you could pick up, drag with the right button, with <kbd>Shift</kbd> held, or with two fingers.
