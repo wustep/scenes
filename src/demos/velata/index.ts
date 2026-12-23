@@ -137,7 +137,9 @@ export function createVelata({ renderer, canvas, twist, calm }: DemoContext): De
         float e=.02; vec2 q=vec2(p.x*3.4+mid*3.,p.y*4.4+big*4.); vec3 N=normalize(vec3((fbm(q+vec2(e*3.,0.))-tr)*-.35,(fbm(q+vec2(0.,e*3.))-tr)*-.35,.22)); float nl=max(dot(N,uSun),0.); float sh=sunShadow(vP,vec3(0.,0.,1.)); 
         // The next window along throws its own patch on the wall, on whichever side the bust is dark
         float sx=uSun.x<0.?-1.:1.,k=clamp(uSun.y/(abs(uSun.x)+.05),0.,1.1)*sx; vec2 w=vec2(p.x+sx*1.72,0.); w.y=p.y+.10-k*w.x; vec2 ed=smoothstep(vec2(1.02,1.42),vec2(.86,1.22),abs(w)); float pane=ed.x*ed.y*(1.-.75*exp(-sq(w.x/.07)))*(1.-.75*exp(-sq((w.y-.38)/.07)))*(.62+.38*smoothstep(-1.4,1.2,w.y))*smoothstep(.12,.5,abs(uSun.x));
-        vec3 c=alb*(uSunCol*(gobo(vP)*sh*nl+pane*.62*(.8+.4*tr)*max(N.z,0.))+irr(vec3(0.,0.,1.))*vec3(1.05,.95,.85)*1.2*(.55+.45*smoothstep(-3.5,2.5,vP.y))); o=vec4(c,1.); }`),
+        vec3 c=alb*(uSunCol*(gobo(vP)*sh*nl+pane*.62*(.8+.4*tr)*max(N.z,0.))+irr(vec3(0.,0.,1.))*vec3(1.05,.95,.85)*1.2*(.55+.45*smoothstep(-3.5,2.5,vP.y)));
+        // The room goes dark towards its corners, well before the wall gives out
+        c*=1.-smoothstep(6.,17.,abs(p.x)); o=vec4(c,1.); }`),
   );
   scene.add(wall);
 

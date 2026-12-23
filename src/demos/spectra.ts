@@ -153,7 +153,9 @@ vec3 world(vec3 p,vec3 d){ // both in world space
     float t=(p.y-.16)/-d.y; vec3 h=p+d*t; float r=length(h.xz-uPose.xy);
     if(r<.98&&t>0.){ float tick=smoothstep(.02,.0,abs(fract(atan(h.z-uPose.y,h.x-uPose.x)*57.2958/10.+.5)-.5)-.02)*smoothstep(.02,.0,abs(r-.89)-.035); float pr=smoothstep(.835,.820,r); vec3 R=reflect(d,vec3(0.,1.,0.)); return vec3(.012,.013,.015)*(1.+2.*abs(r-.83)*pr)+tick*vec3(.14)+(textureLod(uEnv,R,3.).rgb*.045+vec3(.03)*smoothstep(.012,.0,abs(r-.83)))+spill(h,vec3(0.))*.10+beamRay(p,d,t,gJit)*SCAT*uHaze; }
     t=p.y/-d.y; h=p+d*t; return board(h,-d,false)*edgeFade(h.xz)+beamRay(p,d,t,gJit)*SCAT*uHaze; }
-  return textureLod(uEnv,d,0.).rgb*1.25+beamRay(p,d,5.,gJit)*SCAT*uHaze;
+  // Through a face that happens to look at the lamp overhead you would see nothing but white, and brighter than the beam
+  vec3 lamps=textureLod(uEnv,d,0.).rgb*1.25; lamps/=1.+.42*max(lamps.r,max(lamps.g,lamps.b));
+  return lamps+beamRay(p,d,5.,gJit)*SCAT*uHaze;
 }
 void main(){
   vec3 rd=normalize(vP-cameraPosition),N=normalize(vN); if(dot(N,rd)>0.) N=normalize(N-1.02*dot(N,rd)*rd);
