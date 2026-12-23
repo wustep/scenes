@@ -99,7 +99,9 @@ export class Bed {
       void main(){ vec2 p=here(); vec4 c=was(); vec2 d=p-uS.xy; float r=length(d),e=rim(d,uS,uSL,uSI,1.);
         float way=dot(d/max(r,1e-4),normalize(uV+1e-6)),go=min(length(uV)*60.,1.); float n=vnoise(p*23.);
         float in_=smoothstep(.02,-.03,e); if(in_>0.){ c.r=mix(c.r,-.016+.010*n+crumb()*2.,in_*go); if(in_*go>.5) c.g=mod(c.g+1.,61.); }
-        float bank=(.020+.034*max(way,0.))*(.7+.6*n)*exp(-sq((e-.045)/.045))*smoothstep(-.45,.25,way)*go; if(bank>c.r){ c.r=mix(c.r,bank,.45); c.g=mod(c.g+1.,61.); }
+        float bank=(.020+.034*max(way,0.))*(.7+.6*n)*exp(-sq((e-.045)/.045))*smoothstep(-.45,.25,way)*go;
+        // Only where there is a bank to speak of. The furrows further out lie lower than none at all, and are not to be filled in.
+        float on=smoothstep(.0015,.009,bank); if(on>0.&&bank>c.r){ c.r=mix(c.r,bank,.45*on); if(on>.5) c.g=mod(c.g+1.,61.); }
         o=c; }`, { uS: { value: new THREE.Vector4() }, uSL: { value: new THREE.Vector4() }, uSI: { value: new THREE.Vector4() }, uV: { value: new THREE.Vector2() } });
 
     // The four ways of combing it, and the rings that go round whatever is standing there

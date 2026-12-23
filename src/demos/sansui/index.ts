@@ -28,6 +28,8 @@ const ROCKS: StoneSpec[] = [
 const LEAVES = 26;
 const PITCH: [number, number] = [0.09, 1.25];
 const RADIUS: [number, number] = [3.2, 10];
+/** How far the wall and the ground run to either side. Further than you can see from any side of the garden. */
+const WIDE = 70;
 /** Shallow enough to keep the wall and the near gravel soft, deep enough for every stone at once to be sharp. */
 const APERTURE = 0.006;
 
@@ -135,13 +137,13 @@ export function createSansui({ renderer, canvas, twist, calm }: DemoContext): De
   );
   gravel.frustumCulled = false;
   scene.add(gravel);
-  const floor = clouds.solid(new THREE.Mesh(bag.add(new THREE.PlaneGeometry(30, 24).rotateX(-Math.PI / 2)), plain), 'ground');
+  const floor = clouds.solid(new THREE.Mesh(bag.add(new THREE.PlaneGeometry(2 * WIDE, 24).rotateX(-Math.PI / 2)), plain), 'ground');
 
   // ---- The wall, the trees, and the sky that takes their place
 
-  const wallGeo = bag.add(new THREE.BoxGeometry(26, 0.96, 0.22).translate(0, 0.46, -3.62));
-  const tiles = bag.add(new THREE.BoxGeometry(26, 0.045, 0.36).rotateX(0.52).translate(0, 1.0, -3.5));
-  const trees = bag.add(new THREE.PlaneGeometry(60, 16).translate(0, 7, -5.8));
+  const wallGeo = bag.add(new THREE.BoxGeometry(2 * WIDE, 0.96, 0.22).translate(0, 0.46, -3.62));
+  const tiles = bag.add(new THREE.BoxGeometry(2 * WIDE, 0.045, 0.36).rotateX(0.52).translate(0, 1.0, -3.5));
+  const trees = bag.add(new THREE.PlaneGeometry(2.4 * WIDE, 16).translate(0, 7, -5.8));
   const walls = [wallGeo, tiles, trees].map((g, i) => {
     const m = new THREE.Mesh(g, material(PLAIN, WALL, { uPart: { value: i } }));
     scene.add(m);
@@ -675,7 +677,7 @@ function ground(nx: number, nz: number) {
   const pos = new Float32Array((nx + 1) * (nz + 1) * 3);
   const idx = new Uint32Array(nx * nz * 6);
   for (let j = 0, k = 0; j <= nz; j++) for (let i = 0; i <= nx; i++, k += 3) {
-    pos[k] = i === 0 ? -14 : i === nx ? 14 : ((i - 1) / (nx - 2) - 0.5) * BED.x;
+    pos[k] = i === 0 ? -WIDE : i === nx ? WIDE : ((i - 1) / (nx - 2) - 0.5) * BED.x;
     pos[k + 2] = j === 0 ? -3.6 : j === nz ? 12 : ((j - 1) / (nz - 2) - 0.5) * BED.y;
   }
   for (let j = 0, k = 0; j < nz; j++) for (let i = 0; i < nx; i++, k += 6) {
